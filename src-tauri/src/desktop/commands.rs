@@ -40,6 +40,12 @@ pub async fn get_settings(core: AppCore<'_>, window: tauri::WebviewWindow) -> Ip
         let settings = core.settings();
         if !pill {
             core.report_storage_state();
+            // The release smoke check waits for the main webview to connect.
+            #[cfg(target_os = "macos")]
+            if std::env::args_os().any(|arg| arg == "--smoke-test") {
+                println!("main-webview-connected");
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+            }
         }
         Ok(if pill {
             Core::pill_settings(settings)

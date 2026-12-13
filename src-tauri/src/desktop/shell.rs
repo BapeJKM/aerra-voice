@@ -9,6 +9,7 @@ use tauri::{
     App, AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder,
 };
 use tauri_plugin_updater::UpdaterExt;
+#[cfg(windows)]
 use windows_sys::Win32::{
     Globalization::GetUserDefaultUILanguage,
     System::{
@@ -27,23 +28,31 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .min_inner_size(720.0, 520.0)
         .visible(false)
         .build()?;
-    let hwnd = main.hwnd()?.0;
-    core.set_clipboard_owner(hwnd as usize);
-    // Tauri sets the small window icon. Also supply the large taskbar icon
-    // directly from the executable so Explorer need not infer it from a shortcut.
-    unsafe {
-        use windows_sys::Win32::{
-            System::LibraryLoader::GetModuleHandleW,
-            UI::WindowsAndMessaging::{
-                LoadIconW, SendMessageW, ICON_BIG, IDI_APPLICATION, WM_SETICON,
-            },
-        };
-        let module = GetModuleHandleW(std::ptr::null());
-        if !module.is_null() {
-            // The Tauri resource uses ID 32512 (IDI_APPLICATION). LoadIconW returns a shared handle.
-            let icon = LoadIconW(module, IDI_APPLICATION);
-            if !icon.is_null() {
-                SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+    #[cfg(target_os = "macos")]
+    {
+        let _ = &main;
+        core.set_clipboard_owner(std::process::id() as usize);
+    }
+    #[cfg(windows)]
+    {
+        let hwnd = main.hwnd()?.0;
+        core.set_clipboard_owner(hwnd as usize);
+        // Tauri sets the small window icon. Also supply the large taskbar icon
+        // directly from the executable so Explorer need not infer it from a shortcut.
+        unsafe {
+            use windows_sys::Win32::{
+                System::LibraryLoader::GetModuleHandleW,
+                UI::WindowsAndMessaging::{
+                    LoadIconW, SendMessageW, ICON_BIG, IDI_APPLICATION, WM_SETICON,
+                },
+            };
+            let module = GetModuleHandleW(std::ptr::null());
+            if !module.is_null() {
+                // The Tauri resource uses ID 32512 (IDI_APPLICATION). LoadIconW returns a shared handle.
+                let icon = LoadIconW(module, IDI_APPLICATION);
+                if !icon.is_null() {
+                    SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, icon as isize);
+                }
             }
         }
     }
@@ -98,12 +107,25 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
     if !std::env::args_os().any(|arg| arg == "--background") {
         open_main(handle, None).map_err(io::Error::other)?;
     }
+    #[cfg(windows)]
     super::tray_style::install(&main);
     super::tray::start(handle, core);
     sync_pill(handle, State::Idle, core.settings().pill_mode);
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+pub(super) fn system_language() -> UiLanguage {
+    extern "C" {
+        fn av_language() -> i32;
+    }
+    match unsafe { av_language() } {
+        1 => UiLanguage::Ru,
+        2 => UiLanguage::Uk,
+        _ => UiLanguage::En,
+    }
+}
+#[cfg(windows)]
 pub(super) fn system_language() -> UiLanguage {
     let primary = u32::from(unsafe { GetUserDefaultUILanguage() }) & 0x03ff;
     match primary {
@@ -196,6 +218,19 @@ pub fn private_event(
     });
 }
 
+#[cfg(target_os = "macos")]
+pub fn sound(start: bool) {
+    thread::spawn(move || {
+        let _ = std::process::Command::new("/usr/bin/afplay")
+            .arg(if start {
+                "/System/Library/Sounds/Tink.aiff"
+            } else {
+                "/System/Library/Sounds/Pop.aiff"
+            })
+            .status();
+    });
+}
+#[cfg(windows)]
 pub fn sound(start: bool) {
     thread::spawn(move || unsafe {
         Beep(if start { 750 } else { 500 }, 50);

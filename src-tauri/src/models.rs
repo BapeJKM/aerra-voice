@@ -445,6 +445,39 @@ impl ModelStore {
             .is_some_and(|(cached, valid)| *valid && *cached == stamps)
     }
 
+    #[cfg(target_os = "macos")]
+    pub(crate) fn lock_verified_files(
+        &self,
+        id: &str,
+        check: impl Fn() -> ModelResult<()>,
+    ) -> ModelResult<Vec<File>> {
+        use std::os::unix::fs::OpenOptionsExt;
+        let model = find_model(id).ok_or(UNKNOWN_MODEL)?;
+        let directory = self.root.join(id);
+        if directory.is_symlink() || self.root.is_symlink() {
+            return Err("model_missing");
+        }
+        model
+            .files
+            .iter()
+            .map(|asset| {
+                let mut file = OpenOptions::new()
+                    .read(true)
+                    .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+                    .open(directory.join(asset.name))
+                    .map_err(|_| "model_missing")?;
+                let metadata = file.metadata().map_err(|_| "model_missing")?;
+                if !metadata.is_file()
+                    || metadata.len() != asset.size
+                    || !matches_sha256(hash_prefix(&mut file, asset.size, &check)?, asset.sha256)
+                {
+                    return Err(CHECKSUM_MISMATCH);
+                }
+                Ok(file)
+            })
+            .collect()
+    }
+
     #[cfg(windows)]
     pub(crate) fn lock_verified_files(
         &self,

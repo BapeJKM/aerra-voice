@@ -62,6 +62,8 @@ pub enum GpuBackend {
     Cpu,
     Vulkan,
     Cuda,
+    #[cfg(target_os = "macos")]
+    Metal,
 }
 
 pub struct Transcript {
@@ -176,7 +178,7 @@ impl EngineBank {
             .map_or_else(|_| self.base_gpu.clone(), |local| local.gpu(settings))
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) fn timing_context(&self, settings: &Settings) -> Option<(GpuBackend, bool)> {
         if settings.engine == EngineId::Openrouter {
             return Some((GpuBackend::Cpu, false));

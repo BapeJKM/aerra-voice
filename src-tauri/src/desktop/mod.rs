@@ -5,10 +5,13 @@ mod hardware;
 mod live_typing;
 mod shell;
 mod tray;
+#[cfg(windows)]
 mod tray_style;
 
 use self::core::Core;
-use std::{io, path::PathBuf, sync::Arc};
+use std::sync::Arc;
+#[cfg(windows)]
+use std::{io, path::PathBuf};
 use tauri::{Manager, RunEvent, WindowEvent};
 
 pub fn run() {
@@ -22,6 +25,9 @@ pub fn run() {
         ))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
+            #[cfg(target_os = "macos")]
+            let root = app.path().data_dir()?;
+            #[cfg(windows)]
             let root = std::env::var_os("APPDATA")
                 .map(PathBuf::from)
                 .ok_or_else(|| io::Error::other("Missing APPDATA"))?;
@@ -80,6 +86,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("Aerra Voice setup");
     app.run(|app, event| {
+        #[cfg(target_os = "macos")]
+        match &event {
+            RunEvent::Reopen { .. } => {
+                let _ = shell::open_main(app, None);
+            }
+            RunEvent::Exit => {
+                if let Some(core) = app.try_state::<Arc<Core>>() {
+                    core.shutdown_editor();
+                }
+            }
+            _ => {}
+        }
         if let RunEvent::ExitRequested { api, code, .. } = event {
             if let Some(core) = app.try_state::<Arc<Core>>() {
                 if !core.inner().prepare_exit(code.unwrap_or(0)) {

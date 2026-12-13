@@ -550,6 +550,7 @@ fn build(app: &AppHandle, entries: &[Entry]) -> tauri::Result<Menu<Wry>> {
     Ok(menu)
 }
 
+#[cfg(windows)]
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClassNameW, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
 };
@@ -562,6 +563,14 @@ struct Target {
 static LAST: Mutex<Option<Target>> = Mutex::new(None);
 
 // The notification overflow and native popup temporarily own the foreground.
+#[cfg(target_os = "macos")]
+fn target(hwnd: usize) -> Option<Target> {
+    Some(Target {
+        hwnd,
+        pid: hwnd as u32,
+    })
+}
+#[cfg(windows)]
 fn target(hwnd: usize) -> Option<Target> {
     let mut pid = 0;
     let mut class = [0u16; 128];
@@ -602,6 +611,12 @@ pub(super) fn capture_target() {
     *lock(&MENU_TARGET) = *lock(&LAST);
 }
 
+#[cfg(target_os = "macos")]
+fn paste_target(saved: Option<Target>) -> Option<usize> {
+    let active = inject::foreground()?;
+    (active == saved?.hwnd).then_some(active)
+}
+#[cfg(windows)]
 fn paste_target(saved: Option<Target>) -> Option<usize> {
     let saved = saved?;
     if target(saved.hwnd) != Some(saved) {
@@ -645,6 +660,8 @@ pub(super) fn clicked(app: &AppHandle, id: &str) {
         "quit" => app.exit(0),
         _ => {
             let saved = lock(&MENU_TARGET).take();
+            #[cfg(target_os = "macos")]
+            let saved = saved.or_else(|| *lock(&LAST));
             let core = app.state::<Arc<Core>>().inner().clone();
             let id = id.to_owned();
             let app = app.clone();

@@ -141,7 +141,7 @@ impl Cloud {
         }
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(crate) fn cached_models(&self, saved: &str) -> Option<Vec<CloudModel>> {
         self.model_list
             .try_cached()

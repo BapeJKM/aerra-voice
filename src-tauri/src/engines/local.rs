@@ -58,7 +58,11 @@ impl Local {
         #[cfg(all(feature = "vulkan", not(all(windows, feature = "desktop"))))]
         let prefer_gpu = preferred_vulkan();
         #[cfg(any(not(feature = "vulkan"), all(windows, feature = "desktop")))]
-        let prefer_gpu = None;
+        let prefer_gpu = if cfg!(target_os = "macos") {
+            Some((0, "Apple Metal".to_string()))
+        } else {
+            None
+        };
         Self {
             models: ModelStore::new(root.clone()),
             root,
@@ -80,7 +84,14 @@ impl Local {
                 backend: if parakeet_files(&settings.local_model).is_some() {
                     GpuBackend::Cuda
                 } else {
-                    GpuBackend::Vulkan
+                    #[cfg(target_os = "macos")]
+                    {
+                        GpuBackend::Metal
+                    }
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        GpuBackend::Vulkan
+                    }
                 },
                 name: self.prefer_gpu.as_ref().map(|(_, name)| name.clone()),
             },
@@ -112,8 +123,9 @@ impl Local {
         self.prefer_gpu.as_ref().map(|(index, _)| *index)
     }
 
-    #[cfg(all(windows, feature = "desktop"))]
+    #[cfg(feature = "desktop")]
     pub(super) fn has_model(&self, settings: &Settings) -> bool {
+        #[cfg(windows)]
         let worker = if self.gpu_index(settings).is_some() {
             if parakeet_files(&settings.local_model).is_some() {
                 &self.cuda_worker
@@ -123,6 +135,7 @@ impl Local {
         } else {
             &self.cpu_worker
         };
+        #[cfg(windows)]
         if let Some(worker) = worker {
             return worker.has_model(&settings.local_model, IDLE_TIMEOUT);
         }
@@ -254,7 +267,7 @@ impl Local {
             loading(true);
             let result: EngineResult<()> = (|| {
                 let directory = self.root.join(&settings.local_model);
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let _weights = self.models.lock_verified_files(&settings.local_model, || {
                     if cancelled.load(Ordering::Acquire) {
                         Err("cancelled")

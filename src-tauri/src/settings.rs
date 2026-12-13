@@ -158,7 +158,12 @@ impl Default for Settings {
             },
             hotkey: Hotkey {
                 mode: HotkeyMode::Ptt,
-                keys: vec!["ctrl_r".into()],
+                keys: vec![if cfg!(target_os = "macos") {
+                    "alt_r"
+                } else {
+                    "ctrl_r"
+                }
+                .into()],
                 lock_key: default_lock_key(),
             },
             basic_cleanup: true,
@@ -172,7 +177,7 @@ impl Default for Settings {
             keep_in_clipboard: true,
             sounds: true,
             duck_audio: DuckAudio {
-                enabled: true,
+                enabled: !cfg!(target_os = "macos"),
                 level: 0.1,
             },
             autostart: false,

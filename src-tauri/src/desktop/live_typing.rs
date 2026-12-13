@@ -113,6 +113,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     #[ignore = "requires a synthetic two-phrase fixture, Ribbon 1, OpenWhispr 2B and the local binaries"]
     fn local_edited_phrases_reach_output_before_stop() {
         use super::super::editor::Editor;

@@ -12,6 +12,7 @@ vulkan = ["whisper-rs/vulkan"]
 parakeet = ["dep:sherpa-onnx"]
 custom-protocol = ["tauri/custom-protocol"]
 cpu-worker = ["parakeet"]
+macos-app = ["desktop", "parakeet", "custom-protocol"]
 
 [[bin]]
 name = "aerra-voice"
@@ -24,20 +25,18 @@ path = "src/cpu_main.rs"
 required-features = ["cpu-worker"]
 
 [dependencies]
+tauri = { version = "=2.13.0", features = ["tray-icon", "macos-private-api"], optional = true }
 bzip2 = "0.6.1"
 tar = "0.4.46"
 base64 = "0.22"
 cpal = "=0.17.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 earshot = "=2.0.0"
-keyring = { version = "3.6.3", features = ["windows-native"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "multipart", "rustls-tls"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
-sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"], optional = true }
-tauri = { version = "=2.13.0", features = ["tray-icon"], optional = true }
 tauri-plugin-autostart = { version = "2", optional = true }
 tauri-plugin-single-instance = { version = "2", optional = true }
 tauri-plugin-updater = { version = "2", optional = true }
@@ -45,12 +44,14 @@ tempfile = "3"
 tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-whisper-rs = { version = "=0.16.0", default-features = false }
 
 [build-dependencies]
 tauri-build = { version = "2", optional = true , features = [] }
 
 [target.'cfg(windows)'.dependencies]
+whisper-rs = { version = "=0.16.0", default-features = false }
+keyring = { version = "3.6.3", features = ["windows-native"] }
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["shared"], optional = true }
 windows = { version = "0.62.2", features = [
     "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common", "Win32_Media_Audio",
     "Win32_System_Com", "Win32_System_Com_StructuredStorage",
@@ -62,3 +63,9 @@ windows-sys = { version = "0.61.2", features = [
     "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Shell",
     "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging",
 ] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+libc = "0.2"
+keyring = { version = "3.6.3", features = ["apple-native"] }
+whisper-rs = { version = "=0.16.0", default-features = false, features = ["metal"] }
+sherpa-onnx = { version = "=2.0.4", default-features = false, features = ["static"], optional = true }

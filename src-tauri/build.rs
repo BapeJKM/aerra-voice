@@ -1,4 +1,38 @@
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        println!("cargo:rerun-if-changed=src/mac/native.m");
+        let out = std::env::var("OUT_DIR").unwrap();
+        let obj = format!("{out}/native.o");
+        assert!(std::process::Command::new("clang")
+            .args([
+                "-fobjc-arc",
+                "-fblocks",
+                "-c",
+                "src/mac/native.m",
+                "-o",
+                &obj
+            ])
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("ar")
+            .args(["rcs", &format!("{out}/libavnative.a"), &obj])
+            .status()
+            .unwrap()
+            .success());
+        println!("cargo:rustc-link-search=native={out}");
+        println!("cargo:rustc-link-lib=static=avnative");
+        for framework in [
+            "AppKit",
+            "ApplicationServices",
+            "CoreAudio",
+            "AVFoundation",
+            "Metal",
+        ] {
+            println!("cargo:rustc-link-lib=framework={framework}");
+        }
+    }
     #[cfg(feature = "desktop")]
     println!("cargo:rerun-if-changed=icons/icon.ico");
     #[cfg(all(windows, target_env = "msvc", feature = "vulkan"))]

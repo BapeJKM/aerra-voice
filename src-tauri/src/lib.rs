@@ -1,12 +1,18 @@
 pub mod audio;
 #[cfg(feature = "desktop")]
 pub mod desktop;
+#[cfg(target_os = "macos")]
+#[path = "mac/ducking.rs"]
+pub mod ducking;
 #[cfg(windows)]
 pub mod ducking;
 pub mod engines;
 pub mod eta;
 pub mod history;
 pub mod hotkey;
+#[cfg(target_os = "macos")]
+#[path = "mac/inject.rs"]
+pub mod inject;
 #[cfg(windows)]
 pub mod inject;
 pub mod models;

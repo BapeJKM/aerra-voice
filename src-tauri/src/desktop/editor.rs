@@ -1,26 +1,31 @@
 //! Local text editing. A private loopback server lives only while in use.
+#[cfg(windows)]
+use crate::engines::job_for;
 use crate::{
-    engines::{job_for, wait_for_http},
+    engines::wait_for_http,
     models::ModelStore,
     postprocess,
     settings::{Device, Settings},
 };
 use serde_json::{json, Value};
+#[cfg(windows)]
+use std::os::windows::{io::OwnedHandle, process::CommandExt};
 use std::{
     fs::File,
     net::TcpListener,
-    os::windows::{io::OwnedHandle, process::CommandExt},
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 const FAILED: &str = "local_edit_failed";
 type Result<T> = std::result::Result<T, &'static str>;
 
 struct Server {
     child: Child,
+    #[cfg(windows)]
     _job: OwnedHandle,
     _files: Vec<File>,
     id: String,
@@ -47,6 +52,7 @@ fn active(cancelled: &AtomicBool) -> Result<()> {
     }
 }
 
+#[cfg(windows)]
 fn owns_listener(pid: u32, port: u16) -> bool {
     use windows_sys::Win32::NetworkManagement::IpHelper::{
         GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
@@ -90,6 +96,7 @@ fn owns_listener(pid: u32, port: u16) -> bool {
     }
 }
 
+#[cfg(windows)]
 fn probe(exe: &std::path::Path, cancelled: &AtomicBool) -> Option<u32> {
     let mut child = Command::new(exe)
         .arg("--list-devices")
@@ -134,8 +141,34 @@ fn probe(exe: &std::path::Path, cancelled: &AtomicBool) -> Option<u32> {
         .map(|(_, i)| i.0)
 }
 
+#[cfg(target_os = "macos")]
+fn owns_listener(pid: u32, port: u16) -> bool {
+    // Match both the child and its loopback listener before sending any text.
+    Command::new("/usr/sbin/lsof")
+        .args([
+            "-nP",
+            "-a",
+            "-p",
+            &pid.to_string(),
+            &format!("-iTCP@127.0.0.1:{port}"),
+            "-sTCP:LISTEN",
+            "-Fp",
+        ])
+        .output()
+        .is_ok_and(|r| {
+            r.status.success()
+                && String::from_utf8_lossy(&r.stdout)
+                    .lines()
+                    .any(|s| s == format!("p{pid}"))
+        })
+}
 impl Server {
     fn start(store: &ModelStore, id: &str, device: Device, cancelled: &AtomicBool) -> Result<Self> {
+        #[cfg(target_os = "macos")]
+        let exe = std::env::current_exe()
+            .map_err(|_| FAILED)?
+            .with_file_name("llama-server");
+        #[cfg(windows)]
         let exe = std::env::current_exe()
             .map_err(|_| FAILED)?
             .with_file_name("editor")
@@ -157,11 +190,17 @@ impl Server {
             .port();
         let token = uuid::Uuid::new_v4().to_string();
         // The editor runtime can enumerate Vulkan devices in a different order than Whisper.
+        #[cfg(windows)]
         let gpu = (device != Device::Cpu)
             .then(|| probe(&exe, cancelled))
             .flatten();
         active(cancelled)?;
         let mut command = Command::new(&exe);
+        #[cfg(target_os = "macos")]
+        if device == Device::Cpu {
+            command.args(["--device", "none", "-ngl", "0"]);
+        }
+        #[cfg(windows)]
         if let Some(index) = gpu {
             command.args(["--device", &format!("Vulkan{index}")]);
         } else {
@@ -198,19 +237,23 @@ impl Server {
             .env_remove("OPENROUTER_API_KEY")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW);
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        command.creation_flags(CREATE_NO_WINDOW);
         if id.starts_with("edit-ow-") {
             command.args(["--spec-type", "ngram-cache", "--spec-draft-n-max", "32"]);
         }
-        let mut child = command.spawn().map_err(|_| FAILED)?;
+        let child = command.spawn().map_err(|_| FAILED)?;
+        #[cfg(windows)]
         let Some(job) = job_for(&child) else {
+            let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
             return Err(FAILED);
         };
         let mut server = Self {
             child,
+            #[cfg(windows)]
             _job: job,
             _files: files,
             id: id.to_owned(),
@@ -398,9 +441,7 @@ fn long_input_preserves_unicode() {
 #[test]
 #[ignore = "requires installed GGUF files and a local runtime"]
 fn verify_editors() {
-    let store = ModelStore::new(
-        std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("AerraVoice/models"),
-    );
+    let store = ModelStore::new(test_models());
     let mut editor = Editor::default();
     let cancelled = AtomicBool::new(false);
     for id in [
@@ -429,9 +470,7 @@ fn verify_editors() {
 #[test]
 #[ignore = "requires installed OpenWhispr 2B and AERRA_TEST_EDITOR"]
 fn local_editor_cold_warm_and_reset() {
-    let store = ModelStore::new(
-        std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap()).join("AerraVoice/models"),
-    );
+    let store = ModelStore::new(test_models());
     let mut editor = Editor::default();
     let mut s = Settings::default();
     s.ai_cleanup.enabled = true;
@@ -460,4 +499,56 @@ fn local_editor_cold_warm_and_reset() {
                 Some("Clean this dictated sentence. Remove fillers and keep all dates.".into());
         }
     }
+}
+
+#[cfg(test)]
+fn test_models() -> std::path::PathBuf {
+    #[cfg(windows)]
+    let path = std::path::PathBuf::from(std::env::var_os("APPDATA").unwrap());
+    #[cfg(target_os = "macos")]
+    let path = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("Library/Application Support");
+    path.join("AerraVoice/models")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "downloads verified OpenWhispr weights on the disposable macOS runner"]
+fn mac_editor_fixture() {
+    use crate::models::ModelEvent;
+    let root = std::path::PathBuf::from(std::env::var_os("AERRA_SMOKE_ROOT").unwrap());
+    let store = ModelStore::new(root.join("models"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let id = "edit-ow-08";
+    store
+        .download(
+            id,
+            std::sync::Arc::new(move |event| {
+                let result = match event {
+                    ModelEvent::Progress { .. } => return,
+                    ModelEvent::Done { .. } => Ok(()),
+                    ModelEvent::Failed { error_key, .. } => Err(error_key),
+                };
+                let _ = tx.send(result);
+            }),
+        )
+        .unwrap();
+    rx.recv_timeout(Duration::from_secs(240)).unwrap().unwrap();
+    let mut editor = Editor::default();
+    let mut s = Settings::default();
+    s.device = Device::Cpu;
+    s.ai_cleanup.enabled = true;
+    s.ai_cleanup.local_model = Some(id.into());
+    let clean = editor
+        .edit(
+            &store,
+            id,
+            "Um, send the report by Friday.",
+            &s,
+            &AtomicBool::new(false),
+            false,
+            |_| {},
+        )
+        .unwrap();
+    assert!(clean.to_lowercase().contains("friday"));
 }

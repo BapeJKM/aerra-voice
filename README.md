@@ -78,6 +78,8 @@ Install updates manually from [the download page](https://voice.aerra.io/#downlo
 
 Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface](ui) and the [Windows build instructions](src-tauri/README.md).
 
+To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs tests with synthesized speech and uploads the disk image as a workflow artifact. The image is signed ad hoc and is not notarized.
+
 For version 0.1.7, use the platform-specific source ZIPs attached to the [release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.7). The original release tag predates the source publication. The public source uses neutral sample text for a name and a city in the default snippets.
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose.

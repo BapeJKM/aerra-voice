@@ -1,7 +1,9 @@
 use serde::Serialize;
+#[cfg(windows)]
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE,
 };
+#[cfg(windows)]
 use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 
 #[derive(Clone, Serialize)]
@@ -31,6 +33,27 @@ fn recommend(ram: u64, vram: usize, threads: usize) -> (&'static str, &'static s
 }
 
 impl Hardware {
+    #[cfg(target_os = "macos")]
+    pub fn detect(accelerator: Option<String>) -> Self {
+        let ram_mb = std::process::Command::new("/usr/sbin/sysctl")
+            .args(["-n", "hw.memsize"])
+            .output()
+            .ok()
+            .and_then(|v| String::from_utf8(v.stdout).ok()?.trim().parse::<u64>().ok())
+            .unwrap_or_default()
+            >> 20;
+        let threads = std::thread::available_parallelism().map_or(1, usize::from);
+        let (recognition, editor) = recommend(ram_mb, 0, threads);
+        Self {
+            gpu: accelerator,
+            vram_mb: 0,
+            ram_mb,
+            threads,
+            recognition,
+            editor,
+        }
+    }
+    #[cfg(windows)]
     pub fn detect(accelerator: Option<String>) -> Self {
         let mut mem = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,

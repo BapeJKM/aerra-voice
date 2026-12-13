@@ -1,0 +1,49 @@
+name: macOS
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: macos-release
+jobs:
+  apple-silicon:
+    runs-on: macos-15
+    timeout-minutes: 30
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.3"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_RELEASE_OPT_LEVEL: "2"
+      CARGO_TERM_COLOR: never
+    defaults:
+      run:
+        working-directory: src-tauri
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        id: cache
+        with:
+          key: mac-arm64-v1-${{ hashFiles('src-tauri/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/release
+      - name: Prepare native resources
+        run: bash macos.sh prepare
+      - name: Compile and test
+        run: cargo test --locked --release --no-default-features --features macos-app --lib --test settings
+      - name: Transcribe synthesized speech
+        run: cargo test --locked --release --no-default-features --features macos-app --test mac_speech -- --ignored
+      - name: Build and verify disk image
+        run: bash macos.sh package
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: AerraVoice-macOS-arm64
+          path: src-tauri/dist/*.dmg
+          if-no-files-found: error
+          retention-days: 5
+      - uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        if: always() && steps.cache.outputs.cache-hit != 'true'
+        with:
+          key: mac-arm64-v1-${{ hashFiles('src-tauri/Cargo.lock') }}
+          path: |
+            ~/.cargo/registry
+            src-tauri/target/release

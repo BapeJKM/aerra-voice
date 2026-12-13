@@ -64,6 +64,14 @@ pub fn label(hotkey: &Hotkey) -> String {
 fn key_labels(keys: &[String]) -> String {
     keys.iter()
         .map(|id| {
+            #[cfg(target_os = "macos")]
+            match id.as_str() {
+                "alt_l" => return "Left Option".to_owned(),
+                "alt_r" => return "Right Option".to_owned(),
+                "win_l" => return "Left Command".to_owned(),
+                "win_r" => return "Right Command".to_owned(),
+                _ => {}
+            }
             special_keys()
                 .iter()
                 .find(|(_, key, _)| *key == id)
@@ -103,6 +111,7 @@ impl KeyState {
 
     // Only modifiers forwarded before the last combo key need releasing in the target.
     // The physical key set must keep tracking PTT until the real release.
+    #[cfg(any(windows, test))]
     fn forwarded_modifiers(&self) -> Vec<u32> {
         self.target
             .intersection(&self.down)
@@ -152,16 +161,19 @@ impl KeyState {
     }
 }
 
-#[cfg(windows)]
-mod windows_hook {
+#[cfg(any(windows, target_os = "macos"))]
+mod platform_hook {
     use super::*;
     use std::sync::{
         atomic::{AtomicU8, Ordering},
         Arc,
     };
-    use std::{cell::RefCell, io, ptr::null_mut, sync::mpsc, thread};
+    #[cfg(windows)]
+    use std::{cell::RefCell, ptr::null_mut};
+    use std::{io, sync::mpsc, thread};
     #[cfg(test)]
     const UP_ARROW: u32 = 0x26;
+    #[cfg(windows)]
     use windows_sys::Win32::{
         Foundation::{LPARAM, LRESULT, WPARAM},
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
@@ -177,6 +189,7 @@ mod windows_hook {
         },
     };
 
+    #[cfg(windows)]
     const CONTROL_MESSAGE: u32 = WM_APP + 1;
     #[derive(Debug, PartialEq)]
     pub enum Captured {
@@ -187,6 +200,7 @@ mod windows_hook {
 
     enum Control {
         Configure(Hotkey),
+        #[cfg(windows)]
         BeginTyping,
         Capture(u64, mpsc::Sender<Captured>),
         Input(u64, u32, bool),
@@ -211,16 +225,19 @@ mod windows_hook {
         captured_down: BTreeSet<u32>,
     }
 
+    #[cfg(windows)]
     thread_local! {
         static HOOK: RefCell<Option<HookState>> = const { RefCell::new(None) };
     }
 
+    #[cfg(windows)]
     pub struct Hook {
         lock_available: Arc<AtomicU8>,
         thread_id: u32,
         tx: mpsc::Sender<Control>,
     }
 
+    #[cfg(windows)]
     impl Hook {
         pub fn spawn(config: Hotkey, actions: mpsc::Sender<Action>) -> io::Result<Self> {
             let (tx, rx) = mpsc::channel();
@@ -341,6 +358,7 @@ mod windows_hook {
         }
     }
 
+    #[cfg(windows)]
     impl Drop for Hook {
         fn drop(&mut self) {
             unsafe {
@@ -349,9 +367,12 @@ mod windows_hook {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    include!("mac/hotkey.rs");
     impl HookState {
         fn control(&mut self, command: Control) {
             match command {
+                #[cfg(windows)]
                 Control::BeginTyping => unreachable!("handled outside the hook borrow"),
                 Control::Configure(config) => {
                     if self.keys.mode == HotkeyMode::Ptt && self.keys.satisfied() {
@@ -670,6 +691,8 @@ mod windows_hook {
                 assert!(hook.event(second, true).suppress);
             }
             assert!(matches!(result.try_recv(), Ok(Captured::Preview(_))));
+            #[cfg(target_os = "macos")]
+            let title = title.replace(" Alt ", " Option ");
             assert_eq!(result.try_recv().unwrap(), Captured::Preview(title.into()));
             assert!(hook.event(second, false).suppress);
             assert!(result.try_recv().is_err());
@@ -694,6 +717,7 @@ mod windows_hook {
         }
     }
 
+    #[cfg(windows)]
     unsafe extern "system" fn callback(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
         if code == 0 {
             let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
@@ -733,8 +757,8 @@ mod windows_hook {
     }
 }
 
-#[cfg(windows)]
-pub use windows_hook::{Captured, Hook};
+#[cfg(any(windows, target_os = "macos"))]
+pub use platform_hook::{Captured, Hook};
 
 #[cfg(test)]
 mod tests {

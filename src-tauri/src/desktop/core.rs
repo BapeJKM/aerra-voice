@@ -273,8 +273,13 @@ impl Core {
         );
         let (actions, receiver) = mpsc::channel();
         let hook = Hook::spawn(settings.get().hotkey.clone(), actions)?;
-        let mut engines = EngineBank::new(root.clone());
-        engines.isolate_gpu(std::env::current_exe()?);
+        let engines = EngineBank::new(root.clone());
+        #[cfg(windows)]
+        let engines = {
+            let mut engines = engines;
+            engines.isolate_gpu(std::env::current_exe()?);
+            engines
+        };
         let core = Arc::new(Self {
             app,
             audio,
@@ -526,6 +531,12 @@ impl Core {
 
     pub fn reserve_update(&self) -> Result<UpdateReservation<'_>, &'static str> {
         Session::reserve_update(&self.session)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(super) fn shutdown_editor(&self) {
+        lock(&self.warmup).store(true, Ordering::Release);
+        lock(&self.editor).reap(None, crate::settings::Device::Cpu);
     }
 
     pub fn prepare_exit(self: &Arc<Self>, code: i32) -> bool {
