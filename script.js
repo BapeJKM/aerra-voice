@@ -40,3 +40,24 @@
   reduced.addEventListener("change", () => play(language));
   play(language);
 })();
+
+// The selected screen always links to the full-resolution image.
+(() => {
+  const screen = document.getElementById("screen");
+  const image = screen.querySelector("img");
+  const buttons = document.querySelectorAll("[data-view]");
+  if (/Mac/.test(navigator.platform)) {
+    document.querySelector(".keycap").textContent = "Right Option";
+  }
+  for (const button of buttons) {
+    button.addEventListener("click", () => {
+      const label = button.querySelector("strong").textContent;
+      const src = "assets/" + button.dataset.view + ".png";
+      image.src = src;
+      image.alt = "Aerra Voice " + label + " with sample data";
+      screen.href = src;
+      screen.setAttribute("aria-label", "Open the " + label + " screenshot at full size in a new tab");
+      for (const other of buttons) other.setAttribute("aria-pressed", String(other === button));
+    });
+  }
+})();
