@@ -1,0 +1,119 @@
+import { h, formatBytes } from "../dom.js";
+import { invoke, bufferedEvents } from "../ipc.js";
+import { t, getLanguage, modelName } from "../i18n.js";
+
+export function recommendedModel(model, hardware) {
+  if (model.id === "ribbon-1") return true;
+  if (!hardware) return model.recommended;
+  if (!model.id.startsWith("edit-")) {
+    return model.id === hardware.recognition ||
+      (model.id === "large-v3-turbo" && hardware.vram_mb >= 4096);
+  }
+  return model.id === hardware.editor ||
+    (model.id === "edit-qwen-4" && hardware.editor === "edit-ow-4");
+}
+
+export async function setupModels(app) {
+  const hardware = app.status.hardware;
+  const dialog = h("dialog.model-setup", { "aria-labelledby": "setup-heading" });
+  const status = h("p.setup-note", { role: "status" }, t("setup_wait"));
+  const progress = h("progress", { max: 1, hidden: true });
+  const start = h("button.btn.primary", { type: "button", disabled: true });
+  const skip = h("button.btn", { type: "button" }, t("setup_skip"));
+  const speech = h("select");
+  const editor = h("select");
+  const size = n => formatBytes(n, getLanguage());
+  const field = (label, el) => h("label.setup-field", null, t(label), el);
+  dialog.append(h("h1", {id:"setup-heading"}, t("choose_local")), h("p", null,t("setup_intro")),
+    h("p.setup-device",null, [hardware.gpu, hardware.threads + " " + t("setup_threads"), Math.round(hardware.ram_mb/1024)+"\u00a0GB\u00a0RAM"].filter(Boolean).join(" · ")),
+    field("s_engine",speech), field("ai_cleanup",editor),
+    progress,status,h("div.setup-actions",null,skip,start));
+  document.body.append(dialog);
+  dialog.showModal();
+  const events = bufferedEvents();
+  let models = [], busy = false, current = null, total = 0, finished = 0;
+  let queue = [];
+  function close() { events.dispose(); dialog.close(); dialog.remove(); }
+  function toggle(value) {
+    busy = speech.disabled = editor.disabled = value;
+    progress.hidden = !value;
+    skip.textContent = t(value ? "cancel" : "setup_skip");
+    start.disabled = value || !speech.value;
+  }
+  function refresh() {
+    const bytes = models.filter(m => !m.installed && [speech.value,editor.value].includes(m.id)).reduce((sum,m) => sum + m.size_bytes,0);
+    start.textContent = t(bytes ? "setup_install" : "setup_ready");
+    status.textContent = bytes ? t("download") + " · " + size(bytes) : t("setup_privacy");
+    toggle(false);
+  }
+  function fail(error) {
+    current=null;
+    refresh();
+    status.textContent = t(error?.code || "download_failed");
+  }
+  async function next() {
+    if (!busy) return;
+    current = queue.shift();
+    if (!current) {
+      skip.disabled=true;
+      const saved = await app.update({setup_complete:true, engine:"local", local_model:speech.value, device:"auto",
+        ai_cleanup:{enabled:!!editor.value,local_model:editor.value || null}});
+      skip.disabled=false;
+      if (saved) {close();app.go("home");}
+      else fail({code:"invalid_setting"});
+      return;
+    }
+    const id=current.id;
+    status.textContent=t("download")+" · "+modelName(id);
+    try { await invoke("download_model",{id}); } catch (e) { if(current?.id===id) fail(e); }
+  }
+  events.on("model_progress", ({id,downloaded_bytes})=>{
+    if(current?.id===id) progress.value=(finished+downloaded_bytes)/total;
+  });
+  events.on("model_done", ({id})=>{
+    const model=models.find(m=>m.id===id);
+    if(model) model.installed=true;
+    if(current?.id===id) {finished+=current.size_bytes;next();}
+  });
+  events.on("model_failed",({id,error_key})=>{
+    if(current?.id===id) fail({code:error_key});
+  });
+  skip.onclick=async()=>{
+    if (busy) {
+      if (!current) return;
+      const id=current.id;
+      current=null;
+      try{await invoke("cancel_download",{id});} catch(e){app.toastError(e);}
+      refresh();
+    } else {
+      start.disabled=skip.disabled=true;
+      if (await app.update({setup_complete:true})) close();
+      else {skip.disabled=false;refresh();}
+    }
+  };
+  dialog.oncancel=e=>{e.preventDefault();skip.click();};
+  start.onclick=()=>{
+    queue=[speech.value,editor.value].map(id=>models.find(m=>m.id===id)).filter(m=>m&&!m.installed);
+    total=queue.reduce((sum,m)=>sum+m.size_bytes,0);
+    finished=progress.value=0;
+    toggle(true);
+    next();
+  };
+  try {
+    await events.ready();
+    models=await invoke("list_models");
+    if (!dialog.isConnected) return;
+    for (const m of models) {
+      const isEditor=m.id.startsWith("edit-");
+      const recommended=recommendedModel(m, hardware);
+      const option=h("option", {value:m.id}, [modelName(m.id),m.installed?t("setup_active"):size(m.size_bytes),recommended?t("recommended"):null].filter(Boolean).join(" · "));
+      (isEditor?editor:speech).append(option);
+    }
+    editor.append(h("option",{value:""},t("setup_opt")));
+    speech.value=hardware.recognition;
+    editor.value=hardware.ram_mb<6144?"":hardware.editor;
+    speech.onchange=editor.onchange=refresh;
+    events.flush();
+    refresh();
+  } catch(e){fail(e);}
+}

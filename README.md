@@ -4,6 +4,7 @@
   <a href="https://voice.aerra.io/">Website</a> &nbsp;·&nbsp;
   <a href="https://bapejkm.github.io/voice-typer-releases/#tour">App tour</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
+  <a href="#source-and-license">Source and license</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.7">Release notes</a>
 </p>
@@ -69,6 +70,16 @@ Check **History** before recording again. Copy the saved text, click in the dest
 <details>
 <summary><strong>How do I update or find an older installer?</strong></summary>
 
-Install updates manually from [the download page](https://voice.aerra.io/#downloads). This repository hosts installers and documentation. Find older Voice Typer builds under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases), including [Voice Typer 1.1.1 for Mac](https://github.com/BapeJKM/voice-typer-releases/releases/download/v1.1.1/VoiceTyper.dmg).
+Install updates manually from [the download page](https://voice.aerra.io/#downloads). Find older Voice Typer builds under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases), including [Voice Typer 1.1.1 for Mac](https://github.com/BapeJKM/voice-typer-releases/releases/download/v1.1.1/VoiceTyper.dmg).
 
 </details>
+
+## Source and license
+
+Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface](ui) and the [Windows build instructions](src-tauri/README.md).
+
+For version 0.1.7, use the platform-specific source ZIPs attached to the [release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.7). The original release tag predates the source publication. The public source uses neutral sample text for a name and a city in the default snippets.
+
+Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose.
+
+[Third-party components](THIRD_PARTY.md), fonts and separately downloaded models retain their own licenses.

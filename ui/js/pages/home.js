@@ -1,0 +1,102 @@
+// Home: how to dictate, readiness, a field to try it, word stats, recent dictations.
+
+import { invoke, keyLabel } from "../ipc.js";
+import { t, getLanguage, modelName } from "../i18n.js";
+import { h, icon, keyHint } from "../dom.js";
+import { dictationList } from "./list.js";
+
+export function homePage(app) {
+  const hero = h("section.box.hero");
+  const longBar = h("i");
+  const longTime = h("span.long-time");
+  const longLabel = h("p", null, t("long_wait_text"));
+  const longLine = h("div.long", { role: "status" },
+    h("div.long-text", null, longLabel, longTime),
+    h("div.progress.wide", null, longBar));
+  const tryArea = h("textarea", { rows: 3, spellcheck: "false", "aria-label": t("try_label") });
+  const stats = h("section.box.stats");
+  const recentList = h("div");
+
+  function renderHero() {
+    const s = app.status;
+    const cfg = app.settings;
+    const ptt = cfg.hotkey.mode === "ptt";
+    const locked = s.state === "recording" && s.locked;
+    const prompt = locked ? "home_locked" : ptt ? "home_ptt" : "home_toggle";
+    const hint = ptt && !locked
+      ? keyHint(t("home_lock_hint"), keyLabel(cfg.hotkey.lock_key))
+      : locked ? keyHint(t("unlock_hint"), keyLabel(cfg.hotkey.lock_key)) : t("home_cancel");
+    const stateKey = s.state === "idle" && !s.engine_ready ? "not_ready" : s.state;
+
+    longLabel.textContent = t(app.loading ? "loading_" + app.loading : "long_wait_text");
+    hero.dataset.state = stateKey;
+    hero.replaceChildren(...[
+      h("div", null,
+        h("p.hero-title", null, h("span.dot", { "aria-hidden": "true" }), t(app.loading && !app.long ? "loading_" + app.loading : "state_" + stateKey)),
+        h("p.hero-text", null, keyHint(t(prompt), s.hotkey_label)),
+        h("p.hero-sub", null, hint, " ",
+          h("button.link-btn", { type: "button", onclick: () => app.go("settings/hotkey") }, t("home_change_key")))),
+      h("div.hero-meta", null,
+        h("span.meta-tag", null, icon(s.engine === "local" ? "chip" : "cloud"),
+          h("span", null, t("engine_" + s.engine) + " · " + (s.engine === "local" ? modelName(cfg.local_model) : cfg.cloud_model.split("/").pop()))),
+        s.engine === "local" && s.gpu.name
+          ? h("span.meta-tag", { title: s.gpu.name }, h("span", null, s.gpu.name.replace(/^NVIDIA GeForce /, ""))) : null),
+      app.long && s.state === "transcribing" ? longLine : null,
+      s.engine_ready ? null : h("div.notice", { role: "alert" },
+        icon("alert"),
+        h("p", null, t(s.not_ready_key)),
+        h("button.btn.small.primary", { type: "button", onclick: () => app.go("settings/engine") },
+          t(s.not_ready_key === "model_missing" ? "fix_model" : "fix_key"))),
+    ].filter(Boolean));
+    tryArea.placeholder = t("try_placeholder", { key: s.hotkey_label });
+  }
+
+  async function renderStats() {
+    const st = await invoke("get_stats");
+    const lang = getLanguage();
+    const stat = (value, label) => h("div.stat", null,
+      h("div.stat-value", null, value.toLocaleString(lang)), h("div.stat-label", null, label));
+    stats.replaceChildren(
+      stat(st.words_today, t("stat_today")),
+      stat(st.words_week, t("stat_week")),
+      stat(st.words_total, t("stat_total")));
+  }
+
+  async function renderRecent() {
+    const items = await invoke("get_history", { limit: 5 });
+    recentList.replaceChildren(items.length
+      ? dictationList(app, items, { onDelete: refresh })
+      : h("p.empty", null, t("recent_empty")));
+  }
+
+  function refresh() { renderStats(); renderRecent(); }
+
+  function renderLong(tick) {
+    longTime.textContent = tick.text;
+    longBar.style.transform = `scaleX(${tick.progress ?? 0})`;
+    longBar.parentElement.classList.toggle("indeterminate", tick.progress === null);
+    if (!longLine.isConnected) renderHero();
+  }
+
+  renderHero();
+  if (app.long) renderLong(app.long);
+  refresh();
+
+  const off = app.on((kind) => {
+    if (kind === "status" || kind === "state" || kind === "settings") renderHero();
+    if (kind === "dictation") refresh();
+    if (kind === "long") renderLong(app.long);
+  });
+
+  const el = h("div.page", null,
+    hero,
+    h("label.box.try", null, h("span.try-label", null, t("try_label")), tryArea),
+    stats,
+    h("section.box", null,
+      h("div.box-head", null,
+        h("h2", null, t("recent_title")),
+        h("button.link-btn", { type: "button", onclick: () => app.go("history") }, t("recent_all"))),
+      recentList));
+
+  return { el, dispose: off };
+}

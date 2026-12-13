@@ -1,0 +1,280 @@
+use crate::settings::{atomic_write, Engine};
+use chrono::{Duration, Local, LocalResult, TimeZone};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+const MAX_ITEMS: usize = 500;
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Item {
+    pub id: String,
+    pub ts: f64,
+    pub text: String,
+    pub words: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_ms: Option<u64>,
+    pub engine: Engine,
+    #[serde(default)]
+    pub paste_failed: bool,
+}
+
+impl Item {
+    pub fn new(text: String, engine: Engine) -> Self {
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            ts: SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs_f64(),
+            audio_ms: None,
+            words: text.split_whitespace().count(),
+            text,
+            engine,
+            paste_failed: false,
+        }
+    }
+}
+
+#[derive(Default, Debug, Serialize)]
+pub struct Stats {
+    pub words_today: usize,
+    pub words_week: usize,
+    pub words_total: usize,
+    pub dictations_total: usize,
+}
+
+pub struct History {
+    path: PathBuf,
+    items: Vec<Item>,
+    retry_from: Option<PathBuf>,
+}
+
+impl History {
+    pub fn pending(root: &Path, legacy: &Path) -> Self {
+        Self {
+            path: root.join("history.jsonl"),
+            items: Vec::new(),
+            retry_from: Some(legacy.to_owned()),
+        }
+    }
+    pub fn open(root: &Path, legacy: &Path) -> io::Result<Self> {
+        let path = root.join("history.jsonl");
+        let mut imported = false;
+        let items = match fs::read_to_string(&path) {
+            Ok(data) => data
+                .lines()
+                .filter_map(|line| serde_json::from_str::<Item>(line).ok())
+                .filter(|item| !item.text.is_empty())
+                .collect(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let legacy_path = legacy.join("history.jsonl");
+                match fs::read_to_string(legacy_path) {
+                    Ok(data) => {
+                        imported = true;
+                        import_legacy(&data)
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        };
+        let mut history = Self {
+            path,
+            items,
+            retry_from: None,
+        };
+        history.trim();
+        if imported {
+            history.save()?;
+        }
+        Ok(history)
+    }
+
+    pub fn needs_reload(&self) -> bool {
+        self.retry_from.is_some()
+    }
+
+    fn reload(&mut self) -> io::Result<()> {
+        if let Some(legacy) = &self.retry_from {
+            let mut loaded = Self::open(self.path.parent().unwrap(), legacy)?;
+            loaded.items.append(&mut self.items);
+            loaded.trim();
+            *self = loaded;
+        }
+        Ok(())
+    }
+
+    pub fn recent(&self, limit: usize) -> Vec<Item> {
+        self.items.iter().rev().take(limit).cloned().collect()
+    }
+
+    pub fn append(&mut self, item: Item) -> io::Result<()> {
+        self.items.push(item);
+        self.trim();
+        self.reload()?;
+        self.save()
+    }
+
+    pub fn delete(&mut self, id: &str) -> io::Result<()> {
+        self.reload()?;
+        let Some(index) = self.items.iter().position(|item| item.id == id) else {
+            return Ok(());
+        };
+        let removed = self.items.remove(index);
+        if let Err(error) = self.save() {
+            self.items.insert(index, removed);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn clear(&mut self) -> io::Result<()> {
+        self.reload()?;
+        let previous = std::mem::take(&mut self.items);
+        if let Err(error) = self.save() {
+            self.items = previous;
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    pub fn stats(&self) -> Stats {
+        let now = Local::now();
+        let start = now.date_naive().and_hms_opt(0, 0, 0).expect("midnight");
+        let today = match Local.from_local_datetime(&start) {
+            LocalResult::Single(time) | LocalResult::Ambiguous(time, _) => time.timestamp() as f64,
+            LocalResult::None => (now - Duration::hours(24)).timestamp() as f64,
+        };
+        let week = (now - Duration::days(7)).timestamp() as f64;
+        let mut stats = Stats::default();
+        for item in self.items.iter().filter(|item| !item.paste_failed) {
+            stats.dictations_total += 1;
+            stats.words_total += item.words;
+            if item.ts >= week {
+                stats.words_week += item.words;
+            }
+            if item.ts >= today {
+                stats.words_today += item.words;
+            }
+        }
+        stats
+    }
+
+    fn trim(&mut self) {
+        let overflow = self.items.len().saturating_sub(MAX_ITEMS);
+        self.items.drain(..overflow);
+    }
+
+    fn save(&self) -> io::Result<()> {
+        atomic_write(&self.path, |file| {
+            for item in &self.items {
+                serde_json::to_writer(&mut *file, item)?;
+                file.write_all(b"\n")?;
+            }
+            Ok(())
+        })
+    }
+}
+
+fn import_legacy(data: &str) -> Vec<Item> {
+    #[derive(Deserialize)]
+    struct LegacyItem {
+        ts: f64,
+        text: String,
+    }
+    data.lines()
+        .filter_map(|line| serde_json::from_str::<LegacyItem>(line).ok())
+        .filter(|item| !item.text.trim().is_empty())
+        .map(|record| {
+            let mut item = Item::new(record.text, Engine::Local);
+            item.ts = record.ts;
+            item
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_pastes_are_recoverable_but_never_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("history.jsonl"),
+            r#"{"id":"old","text":"old","engine":"local","ts":1.0,"words":1}"#,
+        )
+        .unwrap();
+        let mut history = History::open(root, root).unwrap();
+        let mut item = Item::new("recover this".into(), Engine::Local);
+        item.paste_failed = true;
+        history.append(item).unwrap();
+        let history = History::open(root, root).unwrap();
+        let recent = history.recent(1);
+        assert!(recent[0].paste_failed);
+        assert_eq!(recent[0].text, "recover this");
+        let stats = history.stats();
+        assert_eq!(
+            (
+                stats.dictations_total,
+                stats.words_total,
+                stats.words_today,
+                stats.words_week
+            ),
+            (1, 1, 0, 0)
+        );
+    }
+
+    #[test]
+    fn failed_load_never_replaces_unread_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("history.jsonl");
+        fs::create_dir(&path).unwrap();
+        let mut h = History::pending(root, root);
+        assert!(h.append(Item::new("queued".into(), Engine::Local)).is_err());
+        assert!(h.clear().is_err());
+        fs::remove_dir(&path).unwrap();
+        fs::write(
+            &path,
+            serde_json::to_string(&Item::new("old".into(), Engine::Local)).unwrap(),
+        )
+        .unwrap();
+        h.append(Item::new("new".into(), Engine::Local)).unwrap();
+        let saved = History::open(root, root).unwrap();
+        assert_eq!(
+            saved
+                .items
+                .iter()
+                .map(|i| i.text.as_str())
+                .collect::<Vec<_>>(),
+            ["old", "queued", "new"]
+        );
+    }
+
+    #[test]
+    fn imports_once_skips_corrupt_records_and_trims_the_oldest() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("legacy");
+        let new = dir.path().join("current");
+        fs::create_dir(&old).unwrap();
+        let mut file = fs::File::create(old.join("history.jsonl")).unwrap();
+        for index in 0..501 {
+            writeln!(file, "{{\"ts\":{index},\"text\":\"phrase {index}\"}}").unwrap();
+        }
+        writeln!(file, "broken").unwrap();
+        drop(file);
+        let mut history = History::open(&new, &old).unwrap();
+        assert_eq!(history.recent(600).len(), 500);
+        assert_eq!(history.recent(1)[0].text, "phrase 500");
+        history.clear().unwrap();
+        assert!(History::open(&new, &old).unwrap().recent(20).is_empty());
+    }
+}

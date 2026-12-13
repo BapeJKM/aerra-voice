@@ -1,0 +1,52 @@
+// Dictation rows shared by Home and History: text, time, word count, copy and delete.
+
+import { invoke } from "../ipc.js";
+import { t, tn, getLanguage } from "../i18n.js";
+import { h, iconButton, icon } from "../dom.js";
+
+export function dictationList(app, items, { onDelete, withTime = true } = {}) {
+  return h("ul.list", null, items.map((item) => row(app, item, onDelete, withTime)));
+}
+
+function row(app, item, onDelete, withTime) {
+  const time = new Date(item.ts * 1000);
+  const lang = getLanguage();
+  const when = withTime === "time"
+    ? time.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })
+    : relative(time, lang);
+
+  const copyBtn = iconButton("copy", t("copy"), async () => {
+    try { await invoke("copy_text", { text: item.text }); } catch (e) { app.toastError(e); return; }
+    copyBtn.replaceChildren(icon("check"));
+    app.toast(t("copied"), "success");
+    setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1400);
+  });
+
+  return h("li.item", null,
+    h("p.item-text", null, item.text),
+    h("span.item-meta", null, when + " · " + (item.paste_failed ? t("not_pasted") : tn("words", item.words))),
+    h("div.item-actions", null,
+      copyBtn,
+      iconButton("trash", t("delete"), async () => {
+        try { await invoke("delete_history_item", { id: item.id }); } catch (e) { app.toastError(e); return; }
+        onDelete?.();
+      }, ".danger")));
+}
+
+function relative(date, lang) {
+  const today = new Date().setHours(0, 0, 0, 0);
+  const day = new Date(date).setHours(0, 0, 0, 0);
+  const hm = date.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
+  if (day === today) return t("today") + ", " + hm;
+  if (today - day === 86400000) return t("yesterday") + ", " + hm;
+  return date.toLocaleDateString(lang, { day: "numeric", month: "short" }) + ", " + hm;
+}
+
+/** Day heading for History groups. */
+export function dayLabel(ts, lang) {
+  const today = new Date().setHours(0, 0, 0, 0);
+  const day = new Date(ts * 1000).setHours(0, 0, 0, 0);
+  if (day === today) return t("today");
+  if (today - day === 86400000) return t("yesterday");
+  return new Date(day).toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long" });
+}

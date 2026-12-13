@@ -1,0 +1,161 @@
+// Floating indicator: recording waveform with Lock and Stop, transcribing dots, a short error flash.
+// The window never takes focus: the backend keeps it non-focusable, and mousedown is cancelled
+// here so a click on a button does not move focus away from the app that gets the text.
+
+import { invoke, bufferedEvents, isMock, keyLabel } from "./ipc.js";
+import { keyHint } from "./dom.js";
+import { t, setLanguage } from "./i18n.js";
+import { isLong, startCountdown } from "./eta.js";
+import { createLevelShaper } from "./level.js";
+
+const BAR_COUNT = 14;
+const pill = document.getElementById("pill");
+const label = document.getElementById("label");
+const longText = document.getElementById("long-text");
+const longBar = document.getElementById("long-bar");
+const longTime = document.getElementById("long-time");
+let stopCountdown = () => {};
+const barsEl = document.getElementById("bars");
+const bars = Array.from({ length: BAR_COUNT }, () => barsEl.appendChild(document.createElement("i")));
+const levels = new Array(BAR_COUNT).fill(0);
+
+const lockHint = document.getElementById("lock-hint");
+const lockBtn = document.getElementById("lock");
+const stopBtn = document.getElementById("stop");
+const shaper = createLevelShaper();
+let locked = false;
+let hotkeyMode = "ptt";
+let pillMode = "on_demand";
+let state = "idle";
+let lastPayload = {};
+let errorTimer = 0;
+const loadingText = document.createElement("span");
+loadingText.className = "loading-text";
+let stage = null;
+function showLoading(next) {
+  stage = next;
+  pill.toggleAttribute("data-loading", !!stage);
+  if (!stage) { loadingText.remove(); return; }
+  loadingText.textContent = t("loading_" + stage);
+  (state === "recording" ? barsEl.parentElement : pill).append(loadingText);
+}
+
+function show(next, payload = {}) {
+  if (next !== "recording" || state !== "recording") shaper.reset();
+  state = next;
+  showLoading(next === "idle" || next === "error" ? null : stage);
+  lastPayload = payload;
+  setLocked(next === "recording" && Boolean(payload.locked));
+  clearTimeout(errorTimer);
+  stopCountdown();
+  if (next === "transcribing" && isLong(payload)) {
+    pill.dataset.state = "long";
+    longText.textContent = t("long_wait");
+    stopCountdown = startCountdown(payload, ({ text, short, progress }) => {
+      const time = short.replace(/^≈\s*/, "");
+      longTime.textContent = time;
+      label.textContent = t("long_wait") + ", " + (time || text);
+      longBar.style.transform = `scaleX(${progress ?? 0})`;
+      longBar.parentElement.classList.toggle("indeterminate", progress === null);
+    });
+    return;
+  }
+  let view = next;
+  if (next === "idle") view = pillMode === "always" ? "idle" : "hidden";
+  if (next === "error") errorTimer = setTimeout(() => show("idle"), 1800);
+  if (next !== "recording") levels.fill(0);
+  pill.dataset.state = view;
+  label.textContent = view === "hidden" ? "" : t("state_" + next) + (locked ? ", " + t("pill_locked") : "");
+}
+
+function setLocked(on) {
+  locked = on;
+  pill.toggleAttribute("data-locked", on);
+  lockBtn.setAttribute("aria-pressed", String(on));
+  const lockLabel = on ? t("pill_locked") : lockHint.textContent;
+  lockBtn.setAttribute("aria-label", lockLabel);
+  lockBtn.title = lockLabel;
+}
+
+function labelButtons(hotkey) {
+  hotkeyMode = hotkey.mode;
+  lockHint.replaceChildren(...keyHint(t("pill_lock_hint"), keyLabel(hotkey.lock_key)));
+  pill.dataset.mode = hotkeyMode;
+  stopBtn.setAttribute("aria-label", t("pill_stop"));
+  stopBtn.title = t("pill_stop");
+  setLocked(locked);
+}
+
+// Never let a click move focus into the pill.
+for (const btn of [lockBtn, stopBtn]) btn.addEventListener("mousedown", (e) => e.preventDefault());
+lockBtn.addEventListener("click", () => {
+  if (locked || state !== "recording") return;
+  setLocked(true); // optimistic; the backend confirms with state_changed { locked: true }
+  invoke("lock_dictation").catch(() => setLocked(false));
+});
+stopBtn.addEventListener("click", () => { if (state === "recording") invoke("stop_dictation").catch(() => {}); });
+
+function onLevel(level) {
+  if (state !== "recording") return;
+  levels.shift();
+  levels.push(shaper.next(level));
+  // Newest sample in the middle, older ones spread to both sides: a symmetric, calm waveform.
+  const half = BAR_COUNT / 2;
+  bars.forEach((bar, i) => {
+    const age = Math.abs(i - half + 0.5);
+    const v = levels[BAR_COUNT - 1 - Math.floor(age * 2)] ?? 0;
+    const falloff = 1 - (age / (half + 1)) ** 2 * 0.6;
+    bar.style.transform = `scaleY(${Math.max(0.1, v * falloff)})`;
+  });
+}
+
+async function start() {
+  const events = bufferedEvents();
+  events.on("model_loading", ({ stage }) => showLoading(stage));
+  events.on("state_changed", (payload) => show(payload.state, payload));
+  events.on("mic_level", ({ level }) => onLevel(level));
+  events.on("settings_changed", ({ settings: s }) => {
+    setLanguage(s.ui_language);
+    pillMode = s.pill_mode;
+    labelButtons(s.hotkey);
+    if (state === "transcribing" && isLong(lastPayload)) {
+      // The running timer reads the new language on its next tick.
+      longText.textContent = t("long_wait");
+      showLoading(stage);
+    } else {
+      show(state, lastPayload);
+    }
+  });
+
+  await events.ready();
+  const [settings, status] = await Promise.all([invoke("get_settings"), invoke("get_status")]);
+  setLanguage(settings.ui_language);
+  pillMode = settings.pill_mode;
+  labelButtons(settings.hotkey);
+  show(status.state, { locked: status.locked });
+  events.flush();
+
+  if (isMock) {
+    document.body.classList.add("preview");
+    if (new URLSearchParams(location.search).has("demo")) demo();
+  }
+}
+
+/** Mock only: cycle through the states so the pill can be checked without a backend. */
+function demo() {
+  const long = new URLSearchParams(location.search).get("demo") === "long";
+  const steps = long
+    ? [["start_dictation", 9000], ["stop_dictation", 6500], [null, 900]]
+    : new URLSearchParams(location.search).get("demo") === "rec"
+      ? [["start_dictation", 600000]]
+      : [["start_dictation", 2600], ["stop_dictation", 1400], [null, 900]];
+  let i = 0;
+  const next = () => {
+    const [cmd, wait] = steps[i++ % steps.length];
+    if (cmd) invoke(cmd);
+    setTimeout(next, wait);
+  };
+  next();
+}
+
+start();

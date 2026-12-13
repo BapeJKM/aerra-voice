@@ -1,0 +1,16 @@
+{
+  "identifier": "pill",
+  "windows": ["pill"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-get-settings",
+    "allow-get-status",
+    "allow-start-dictation",
+    "allow-lock-dictation",
+    "allow-stop-dictation",
+    "allow-cancel-dictation",
+    "allow-set-pill-interactive",
+    "allow-open-main-window"
+  ]
+}

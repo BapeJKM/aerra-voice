@@ -1,0 +1,315 @@
+use super::{
+    core::{lock, Core, IpcError, IpcResult, Status},
+    shell,
+};
+use crate::{
+    audio::{self, Microphone},
+    engines::{self, CloudModel},
+    history::{Item, Stats},
+    hotkey::{Action, Captured},
+    inject,
+    models::ModelInfo,
+    secrets,
+    settings::{Provider, Settings},
+};
+use serde::Serialize;
+use serde_json::Value;
+use std::sync::Arc;
+use tauri::{AppHandle, State};
+
+type AppCore<'a> = State<'a, Arc<Core>>;
+
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> IpcResult<T> + Send + 'static,
+) -> IpcResult<T> {
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|_| IpcError::from("state_error"))?
+}
+
+#[tauri::command]
+pub fn get_cleanup_prompts() -> Value {
+    serde_json::json!({"standard":crate::postprocess::STANDARD,"tuned":crate::postprocess::TUNED})
+}
+
+#[tauri::command]
+pub async fn get_settings(core: AppCore<'_>, window: tauri::WebviewWindow) -> IpcResult<Settings> {
+    let pill = window.label() == "pill";
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        let settings = core.settings();
+        if !pill {
+            core.report_storage_state();
+        }
+        Ok(if pill {
+            Core::pill_settings(settings)
+        } else {
+            settings
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_settings(core: AppCore<'_>, patch: Value) -> IpcResult<Settings> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.update(patch)).await
+}
+
+#[tauri::command]
+pub async fn get_status(core: AppCore<'_>) -> IpcResult<Status> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(core.status())).await
+}
+
+#[tauri::command]
+pub async fn list_microphones() -> IpcResult<Vec<Microphone>> {
+    blocking(|| audio::microphones().map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn start_mic_test(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.audio.mic_test(true).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn stop_mic_test(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.audio.mic_test(false).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn list_models(core: AppCore<'_>) -> IpcResult<Vec<ModelInfo>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(core.models.list())).await
+}
+
+#[tauri::command]
+pub async fn list_cleanup_models(core: AppCore<'_>) -> IpcResult<Vec<CloudModel>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(core.engines.cloud.list_cleanup_models()?)).await
+}
+
+#[tauri::command]
+pub async fn list_cloud_models(core: AppCore<'_>) -> IpcResult<Vec<CloudModel>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        let (models, partial) = core
+            .engines
+            .cloud
+            .list_cloud_models(&core.settings().cloud_model)?;
+        if partial {
+            core.notify("info", "catalog_partial");
+        }
+        core.refresh_tray();
+        Ok(models)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn download_model(core: AppCore<'_>, id: String) -> IpcResult<()> {
+    let listener = Arc::downgrade(core.inner());
+    core.models
+        .download(
+            &id,
+            Arc::new(move |event| {
+                if let Some(core) = listener.upgrade() {
+                    core.model_event(event);
+                }
+            }),
+        )
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn cancel_download(core: AppCore<'_>, id: String) -> IpcResult<()> {
+    core.models.cancel(&id).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn delete_model(core: AppCore<'_>, id: String) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        core.delete_model(&id)?;
+        core.emit_status();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn has_api_key(provider: Provider) -> IpcResult<bool> {
+    blocking(move || Ok(secrets::get(provider)?.is_some())).await
+}
+
+#[tauri::command]
+pub async fn set_api_key(core: AppCore<'_>, provider: Provider, key: String) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        secrets::set(provider, &key)?;
+        core.emit_status();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_api_key(core: AppCore<'_>, provider: Provider) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        secrets::delete(provider)?;
+        core.emit_status();
+        Ok(())
+    })
+    .await
+}
+
+#[derive(Serialize)]
+pub struct KeyCheck {
+    ok: bool,
+    message_key: &'static str,
+}
+
+#[tauri::command]
+pub async fn check_api_key(provider: Provider) -> IpcResult<KeyCheck> {
+    let Provider::Openrouter = provider;
+    blocking(|| {
+        let result = engines::check_key();
+        let message_key = match result {
+            Ok(()) => "key_ok",
+            Err("invalid_key") => "invalid_key",
+            Err("key_missing") => "key_missing",
+            Err(_) => "network_error",
+        };
+        Ok(KeyCheck {
+            ok: result.is_ok(),
+            message_key,
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn capture_hotkey(
+    core: AppCore<'_>,
+    app: AppHandle,
+    ticket: u64,
+) -> IpcResult<Vec<String>> {
+    let core = Arc::clone(core.inner());
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let receiver = core.hook.capture(ticket)?;
+    blocking(move || {
+        while let Some(remaining) = deadline.checked_duration_since(std::time::Instant::now()) {
+            let Ok(event) = receiver.recv_timeout(remaining) else {
+                break;
+            };
+            match event {
+                Captured::Preview(label) => shell::private_event(
+                    &app,
+                    "main",
+                    "hotkey_preview",
+                    serde_json::json!({ "ticket":ticket,"label": label }),
+                ),
+                Captured::Finished(keys) => return Ok(keys),
+                Captured::Cancelled => return Err("cancelled".into()),
+            }
+        }
+        let _ = core.hook.cancel_capture(ticket);
+        Err("cancelled".into())
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn capture_key(core: AppCore<'_>, ticket: u64, id: String, down: bool) -> IpcResult<()> {
+    core.hook.capture_key(ticket, &id, down).map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn cancel_capture(core: AppCore<'_>, ticket: u64) -> IpcResult<()> {
+    core.hook.cancel_capture(ticket).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn get_history(core: AppCore<'_>, limit: Option<usize>) -> IpcResult<Vec<Item>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(lock(&core.history).recent(limit.unwrap_or(500)))).await
+}
+
+#[tauri::command]
+pub async fn delete_history_item(core: AppCore<'_>, id: String) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        lock(&core.history).delete(&id).map_err(|_| "history_io")?;
+        core.refresh_tray();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn clear_history(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        lock(&core.history).clear().map_err(|_| "history_io")?;
+        core.refresh_tray();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_stats(core: AppCore<'_>) -> IpcResult<Stats> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(lock(&core.history).stats())).await
+}
+
+#[tauri::command]
+pub async fn copy_text(core: AppCore<'_>, text: String) -> IpcResult<()> {
+    let hwnd = core.clipboard_owner()?;
+    blocking(move || inject::copy(hwnd, &text).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn start_dictation(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.action(Action::Start).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub fn lock_dictation(core: AppCore<'_>) -> IpcResult<()> {
+    core.lock_dictation().map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn stop_dictation(core: AppCore<'_>) -> IpcResult<()> {
+    core.inner().action(Action::Stop).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn cancel_dictation(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.action(Action::Cancel).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub fn set_pill_interactive(app: AppHandle, on: bool) -> IpcResult<()> {
+    shell::interactive(&app, on).map_err(Into::into)
+}
+
+#[tauri::command]
+pub fn open_main_window(app: AppHandle, page: Option<String>) -> IpcResult<()> {
+    shell::open_main(&app, page.as_deref()).map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle) -> IpcResult<shell::UpdateStatus> {
+    shell::check_update(&app).await.map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn install_update(app: AppHandle) -> IpcResult<()> {
+    shell::install_update(&app).await.map_err(Into::into)
+}

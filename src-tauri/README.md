@@ -1,0 +1,56 @@
+# Aerra Voice Windows backend
+
+The application uses Tauri's bundled static WebView assets from `../ui`. A normal build
+enables Vulkan for Whisper and the sherpa-onnx CPU runtime for Parakeet. Both engines run
+locally once their weights are installed. Parakeet uses the model's automatic language
+selection. Whisper uses the configured speech language, or detects it when set to auto.
+
+The recommended CPU alternatives are Parakeet Ultra (INT8) and Parakeet Redux (ternary
+weights packed for ONNX Runtime). Existing Parakeet V3 installs and settings remain usable.
+The downloader pins each file to a repository revision and verifies its SHA-256 before use.
+
+- [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) and
+  [Parakeet Redux](https://huggingface.co/moondream/parakeet-redux) by Moondream / M87 Labs,
+  derived from [NVIDIA Parakeet TDT V3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
+  The weights are under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- Ultra uses [mldecode's INT8 ONNX conversion](https://huggingface.co/mldecode/parakeet-ultra-onnx-int8).
+  Redux uses [eschmidbauer's ONNX conversion](https://huggingface.co/eschmidbauer/parakeet-redux-onnx),
+  [Codyfederer's sherpa-onnx packaging](https://huggingface.co/Codyfederer/sherpa-onnx-nemo-parakeet-redux)
+  and the [Cohearo per-file mirror](https://huggingface.co/cohearo/sherpa-onnx-nemo-parakeet-redux).
+
+The app loads one local model at a time. Vulkan inference runs in a child process that
+keeps the active model warm. The CPU worker runs Parakeet and is built without Vulkan.
+If the Vulkan process crashes or reports an inference error, the parent retains the audio
+and retries once through that worker. An idle local model is unloaded after 30 minutes.
+
+## Build and tests
+
+Use an x64 MSVC developer shell with a Windows SDK, Rust stable, CMake, Clang and the
+Vulkan SDK. Set `VULKAN_SDK` and add its `Bin` directory to the shell path. The default
+sherpa-onnx build retrieves the matching Windows shared runtime for the CPU worker and
+puts it next to that executable. Keep those DLLs with the worker even for unpackaged builds.
+
+```powershell
+cargo test --locked --no-default-features --manifest-path src-tauri/Cargo.toml
+cargo build --locked --release --no-default-features --features cpu-worker --bin aerra-voice-cpu --manifest-path src-tauri/Cargo.toml
+cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml
+& .\src-tauri\package.ps1 -TargetDirectory 'src-tauri/target'
+```
+
+The packaging command needs Node.js for the pinned Tauri CLI. It produces a per-user NSIS
+installer and includes the CPU worker, the pinned sherpa-onnx and ONNX Runtime DLLs, and
+the Visual C++ redistributable DLLs next to the executable.
+Use `-SignedUpdates` with `AERRA_VOICE_UPDATE_URL`, `AERRA_VOICE_UPDATE_PUBKEY` and Tauri's
+`TAURI_SIGNING_PRIVATE_KEY` in the build environment for updater-enabled artifacts.
+The installer and update manifest must then be published at the configured HTTPS endpoint.
+
+The ignored test in `tests/local_recognition.rs` exercises both installed local models and
+the fallback path. Set `AERRA_SMOKE_ROOT` to an isolated settings directory containing
+`models/large-v3-turbo` and `models/parakeet-v3`, `AERRA_SMOKE_PCM` to 16 kHz mono
+float32 little-endian PCM, and `AERRA_SMOKE_EXPECT` to a phrase both should recognize.
+`AERRA_SMOKE_GPU` optionally checks the Vulkan device name. Use the same `CARGO_TARGET_DIR`
+for the CPU worker build and the desktop test, then run:
+
+```powershell
+cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml --test local_recognition -- --ignored --nocapture
+```

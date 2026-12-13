@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Aerra Voice indicator</title>
+  <link rel="stylesheet" href="css/base.css" />
+  <link rel="stylesheet" href="css/pill.css" />
+</head>
+<body>
+  <div id="pill" class="pill" data-state="hidden" role="status" aria-live="polite">
+    <button id="lock" class="pill-btn lock" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
+    </button>
+    <div class="signal" aria-hidden="true">
+      <div id="bars" class="bars"></div>
+      <span id="lock-hint"></span>
+    </div>
+    <button id="stop" class="pill-btn stop" type="button">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.2"/></svg>
+    </button>
+    <div class="thinking" aria-hidden="true"><i></i><i></i><i></i></div>
+    <span id="long-text" class="long-text" aria-hidden="true"></span>
+    <span id="long-time" class="long-time" aria-hidden="true"></span>
+    <span class="long-track" aria-hidden="true"><i id="long-bar"></i></span>
+    <svg class="err" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>
+    <span id="label" class="sr-only"></span>
+  </div>
+  <script type="module" src="js/pill.js"></script>
+</body>
+</html>

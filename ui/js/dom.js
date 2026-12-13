@@ -1,0 +1,90 @@
+// Tiny DOM builder. User text always goes in as text nodes, never as HTML.
+
+import { icons } from "./icons.js";
+
+/**
+ * h("button.btn.primary", { onclick, type: "button" }, "Save")
+ * @param {string} tag tag with optional .classes
+ * @param {object|null} [props] attributes, on* handlers, dataset via data-*
+ * @param {...any} children strings, nodes, arrays, false/null skipped
+ */
+export function h(tag, props, ...children) {
+  const [name, ...classes] = tag.split(".");
+  const el = document.createElement(name || "div");
+  if (classes.length) el.className = classes.join(" ");
+  for (const [k, v] of Object.entries(props || {})) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith("on") && typeof v === "function") el.addEventListener(k.slice(2), v);
+    else if (k === "class") el.className += (el.className ? " " : "") + v;
+    else if (k === "value" || k === "checked" || k === "disabled" || k === "selected") el[k] = v;
+    else el.setAttribute(k, v === true ? "" : String(v));
+  }
+  append(el, children);
+  return el;
+}
+
+function append(el, children) {
+  for (const c of children) {
+    if (c === null || c === undefined || c === false) continue;
+    if (Array.isArray(c)) append(el, c);
+    else el.append(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+}
+
+/** Trusted static icon markup from icons.js. */
+export function icon(name) {
+  const span = document.createElement("span");
+  span.innerHTML = icons[name];
+  return /** @type {SVGElement} */ (span.firstElementChild);
+}
+
+export function iconButton(name, label, onclick, extra = "") {
+  return h("button.icon-btn" + extra, { type: "button", "aria-label": label, title: label, onclick }, icon(name));
+}
+
+export function switchInput(checked, onchange, label) {
+  return h("label.switch", null,
+    h("input", { type: "checkbox", checked, "aria-label": label, onchange: (e) => onchange(e.target.checked) }),
+    h("span.track"));
+}
+
+/** Segmented radio group. options: [{ value, label }] */
+export function segmented(options, current, onchange, label) {
+  const group = h("div.segmented", { role: "radiogroup", "aria-label": label });
+  for (const o of options) {
+    group.append(h("button", {
+      type: "button",
+      role: "radio",
+      "aria-checked": String(o.value === current),
+      onclick: () => {
+        for (const b of group.children) b.setAttribute("aria-checked", String(b === btnFor(o.value)));
+        onchange(o.value);
+      },
+      "data-value": o.value,
+    }, o.label));
+  }
+  const btnFor = (v) => [...group.children].find((b) => b.dataset.value === v);
+  return group;
+}
+
+/** Key caps for a combo label like "Right Ctrl + Space". */
+export function keycaps(label) {
+  const parts = label.split(" + ");
+  const wrap = h("span.keys");
+  parts.forEach((p, i) => {
+    if (i) wrap.append(h("span.plus", { "aria-hidden": "true" }, "+"));
+    wrap.append(h("kbd", null, p));
+  });
+  return wrap;
+}
+
+export function keyHint(text, label) {
+  const [before, after] = text.split("{key}");
+  return [before, keycaps(label), after];
+}
+
+export function formatBytes(n, lang) {
+  const gb = n / 1024 ** 3;
+  const fmt = (v, unit) => `${v.toLocaleString(lang, { maximumFractionDigits: 1 })} ${unit}`;
+  return gb >= 1 ? fmt(gb, lang === "en" ? "GB" : "ГБ") : fmt(n / 1024 ** 2, lang === "en" ? "MB" : "МБ");
+}
