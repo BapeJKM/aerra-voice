@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 256 256">
+  <title>Aerra Voice</title>
+  <defs>
+    <linearGradient id="night" x2="0.8" y2="1">
+      <stop stop-color="#081936"/>
+      <stop offset="1" stop-color="#041128"/>
+    </linearGradient>
+    <linearGradient id="wave" gradientUnits="userSpaceOnUse" x1="38" y1="0" x2="212" y2="0">
+      <stop stop-color="#20ecde"/>
+      <stop offset=".14" stop-color="#0bb9c2"/>
+      <stop offset=".27" stop-color="#22f1e4"/>
+      <stop offset=".52" stop-color="#18e5dc"/>
+      <stop offset=".65" stop-color="#08b8c5"/>
+      <stop offset=".88" stop-color="#21f1e3"/>
+      <stop offset="1" stop-color="#19e4dd"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="50" fill="url(#night)"/>
+  <path d="M37 150 54 106C64 81 87 80 98 105L120 155C131 180 153 180 166 155L212 75"
+        fill="none" stroke="url(#wave)" stroke-width="37" stroke-linecap="round"/>
+</svg>

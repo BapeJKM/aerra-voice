@@ -1,34 +1,28 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Voice Typer - Your voice is the keyboard</title>
-  <meta name="description" content="Free speech-to-text for Windows. Hold a key, speak, release - your words land in any app. Runs entirely on your machine.">
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230A0F0E'/%3E%3Cg fill='%2314B8A6'%3E%3Crect x='7' y='12' width='3' height='8' rx='1.5'/%3E%3Crect x='12' y='8' width='3' height='16' rx='1.5'/%3E%3Crect x='17' y='5' width='3' height='22' rx='1.5'/%3E%3Crect x='22' y='11' width='3' height='10' rx='1.5'/%3E%3C/g%3E%3C/svg%3E">
-  <link rel="preconnect" href="https://api.fontshare.com">
-  <link href="https://api.fontshare.com/v2/css?f[]=cabinet-grotesk@500,700,800&f[]=switzer@400,500,600&display=swap" rel="stylesheet">
-  <link href="https://fonts.googleapis.com/css2?family=Fragment+Mono&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css?v=3">
+  <title>Aerra Voice | Voice typing for Windows</title>
+  <meta name="description" content="Dictate messages, notes and emails where you type. Aerra Voice for Windows can transcribe speech offline with Whisper or Parakeet.">
+  <meta name="theme-color" content="#070e1a">
+  <link rel="icon" href="voice.svg" type="image/svg+xml">
+  <link rel="preload" href="Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="styles.css?v=4">
 </head>
-<body>
+<body id="top">
   <div class="grain" aria-hidden="true"></div>
-  <div class="glow glow-hero" aria-hidden="true"></div>
+  <div class="glow-clip" aria-hidden="true">
+    <div class="glow glow-hero" aria-hidden="true"></div>
+  </div>
 
   <header class="nav reveal">
     <a class="brand" href="#top">
-      <svg class="brand-mark" viewBox="0 0 32 32" width="28" height="28" aria-hidden="true">
-        <rect width="32" height="32" rx="8" fill="var(--panel)"/>
-        <g fill="var(--accent)">
-          <rect class="bm-bar" x="7"  y="12" width="3" height="8"  rx="1.5"/>
-          <rect class="bm-bar" x="12" y="8"  width="3" height="16" rx="1.5"/>
-          <rect class="bm-bar" x="17" y="5"  width="3" height="22" rx="1.5"/>
-          <rect class="bm-bar" x="22" y="11" width="3" height="10" rx="1.5"/>
-        </g>
-      </svg>
-      <span>Voice&nbsp;Typer</span>
+      <img class="brand-mark" width="38" height="38" src="voice.svg" alt="">
+      <span>Aerra <b>Voice</b></span>
     </a>
-    <a class="gh-link" href="https://github.com/BapeJKM" target="_blank" rel="noopener">
+    <nav aria-label="Main"><a href="#features">Features</a><a href="#how">How it works</a><a href="#downloads">Downloads</a></nav>
+    <a class="gh-link" href="https://github.com/BapeJKM/voice-typer-releases/releases" aria-label="GitHub releases" target="_blank" rel="noopener">
       <svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true">
         <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/>
       </svg>
@@ -37,54 +31,41 @@
     </a>
   </header>
 
-  <main id="top">
+  <main>
     <!-- ============ HERO ============ -->
     <section class="hero">
       <div class="hero-copy">
-        <p class="kicker reveal" style="--d:.05s">Free &middot; private &middot; on-device</p>
+        <p class="kicker reveal" style="--d:.05s">Voice typing for Windows</p>
         <h1 class="reveal" style="--d:.12s">
           Your voice is<br>the <em class="accent-word">keyboard<svg class="underline" viewBox="0 0 220 14" preserveAspectRatio="none" aria-hidden="true"><path d="M3 10 C 60 2, 160 2, 217 8" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round"/></svg></em>
         </h1>
         <p class="lede reveal" style="--d:.2s">
-          Hold a key, speak, release - your words land in any app on Windows.
-          Powered by Whisper, running <strong>entirely on your machine</strong>.
+          Hold a key and speak. Aerra Voice types <strong>where your cursor is</strong>, from a quick reply in chat to a full email.
         </p>
         <div class="cta-row reveal" style="--d:.28s">
-          <a class="btn-primary" href="https://github.com/BapeJKM/voice-typer-releases/releases/latest/download/VoiceTyperSetup.exe">
-            <svg viewBox="0 0 16 16" width="16" height="16" fill="currentColor" aria-hidden="true">
-              <path d="M0 2.3 6.5 1.4v6.3H0V2.3zM7.3 1.3 16 0v7.7H7.3V1.3zM0 8.5h6.5v6.3L0 13.9V8.5zm7.3 0H16V16l-8.7-1.2V8.5z"/>
-            </svg>
-            Download for Windows
-          </a>
-          <a class="btn-secondary" href="https://github.com/BapeJKM/voice-typer-releases/releases/latest/download/VoiceTyper.dmg">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
-              <path d="M11.6 8.5c0-1.6 1.3-2.4 1.4-2.4-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6-.5 0-1.3-.6-2.1-.6-1.1 0-2.1.6-2.7 1.6-1.1 2-.3 4.9.8 6.5.6.8 1.2 1.7 2.1 1.7.8 0 1.1-.5 2.1-.5s1.3.5 2.1.5c.9 0 1.5-.8 2-1.6.6-.9.9-1.8.9-1.9 0 0-1.7-.7-1.7-2.6zM10 3.6c.4-.5.7-1.3.6-2-.6 0-1.4.4-1.8 1-.4.4-.8 1.2-.7 1.9.7.1 1.4-.4 1.9-.9z"/>
-            </svg>
-            Download for macOS
-          </a>
+          <a class="btn-primary" href="#downloads"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>View downloads</a>
+          <a class="btn-secondary" href="#how">How it works <span aria-hidden="true">↓</span></a>
         </div>
-        <div class="cta-sub reveal" style="--d:.32s">
-          <span class="btn-soon" title="Linux support is on the roadmap">
-            <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
-              <path d="M8 1c-1.5 0-2.4 1.2-2.4 2.8 0 .8.1 1.7-.2 2.4-.4 1-1.3 1.9-1.8 3-.3.7-.5 1.5-.3 2.3-.3.2-.5.5-.5.9-.1.5.3.8.4 1.2.1.3 0 .7.2 1 .3.4.9.4 1.5.5.5.1 1.1.4 1.6.5.7.1 1.3-.2 1.5-.7.5 0 1.1-.2 2 0 .2.6 1 .9 1.7.7.6-.2 1.4-.6 2-.9.5-.2 1.1-.3 1.2-.8.1-.4-.2-.8-.3-1.2-.1-.5.1-.9-.1-1.3-.1-.3-.4-.4-.6-.5 0-1.5-.7-2.7-1.4-3.7-.6-.9-1.2-1.7-1.3-2.8-.1-1.1.1-2.4-.7-3.4C10 1.4 9.1 1 8 1z"/>
-            </svg>
-            Linux <em>soon</em>
-          </span>
-        </div>
-        <p class="fineprint reveal" style="--d:.36s">No account. No telemetry. No subscription. Windows 10/11 &middot; macOS 13+.</p>
+        <p class="fineprint reveal" style="--d:.34s">Free offline dictation with Whisper or Parakeet.</p>
       </div>
 
       <!-- live demo: pill + transcript -->
-      <div class="hero-demo reveal" style="--d:.3s" aria-hidden="true">
+      <div class="hero-demo reveal" style="--d:.3s" role="group" aria-label="Dictation example">
         <div class="demo-window">
           <div class="demo-titlebar">
-            <span class="dot"></span><span class="dot"></span><span class="dot"></span>
-            <span class="demo-title">anywhere.txt</span>
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" aria-hidden="true"><path d="M5 3h10l4 4v14H5zM14 3v5h5M8 12h8M8 16h6"/></svg>
+            <span class="demo-title">Quick note</span>
+            <div class="samples" aria-label="Example language" role="group">
+              <button type="button" aria-label="English" aria-pressed="true" lang="en">EN</button>
+              <button type="button" aria-label="Ukrainian" aria-pressed="false" lang="uk">UA</button>
+              <button type="button" aria-label="Russian" aria-pressed="false" lang="ru">RU</button>
+            </div>
           </div>
           <div class="demo-body">
-            <span id="transcript" class="transcript"></span><span class="caret"></span>
+            <span id="transcript" class="transcript">Can we move tomorrow’s call to ten? I’ll send the updated invite.</span><span class="caret"></span>
           </div>
-          <div class="demo-pill" id="pill">
+          <div class="demo-pill" id="pill" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
             <svg class="wave" viewBox="0 0 88 24" width="88" height="24">
               <g fill="var(--accent)">
                 <rect class="w-bar" x="2"  y="9" width="4" height="6" rx="2"/>
@@ -100,53 +81,43 @@
                 <rect class="w-bar" x="82" y="9" width="4" height="6" rx="2"/>
               </g>
             </svg>
+            <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1" y="1" width="10" height="10" rx="2" fill="#e26066"/></svg>
           </div>
         </div>
-        <div class="keycaps" id="keycaps">
-          <span class="keycap">Alt</span>
-          <span class="keycap-plus">+</span>
-          <span class="keycap">W</span>
-          <span class="key-hint" id="keyhint">hold to talk</span>
-        </div>
+        <button type="button" class="keycaps" id="keycaps" aria-label="Replay dictation example">
+          <kbd class="keycap">Right Ctrl</kbd>
+          <span class="key-hint" id="keyhint">Replay demo</span>
+        </button>
       </div>
     </section>
 
     <!-- ============ LANGUAGE MARQUEE ============ -->
     <section class="marquee" aria-label="Supported languages">
       <div class="marquee-track">
-        <span>English</span><span>Русский</span><span>Українська</span><span>Deutsch</span>
-        <span>Español</span><span>Français</span><span>Italiano</span><span>Polski</span>
-        <span>Türkçe</span><span>日本語</span><span>中文</span><span>한국어</span>
-        <span>Português</span><span>Nederlands</span><span>Čeština</span><span>العربية</span>
-        <span>हिन्दी</span><span>Svenska</span><span>+ 80 more</span>
-        <!-- duplicate for seamless loop -->
-        <span>English</span><span>Русский</span><span>Українська</span><span>Deutsch</span>
-        <span>Español</span><span>Français</span><span>Italiano</span><span>Polski</span>
-        <span>Türkçe</span><span>日本語</span><span>中文</span><span>한국어</span>
-        <span>Português</span><span>Nederlands</span><span>Čeština</span><span>العربية</span>
-        <span>हिन्दी</span><span>Svenska</span><span>+ 80 more</span>
+        <span>English</span><span>Українська</span><span>Русский</span><span>Deutsch</span>
+        <span>Español</span><span>Français</span><span>Italiano</span><span>Polski</span><span>日本語</span>
       </div>
     </section>
 
     <!-- ============ FEATURES ============ -->
-    <section class="features">
-      <h2 class="section-title reveal-io">Built like a tool,<br>not a <s>service</s></h2>
+    <section class="features" id="features">
+      <h2 class="section-title reveal-io">Dictate on your terms.</h2>
       <div class="feature-grid">
         <article class="card card-wide reveal-io">
           <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M12 2 4 5.5v5.1c0 4.6 3.4 8.9 8 9.9 4.6-1 8-5.3 8-9.9V5.5L12 2z"/>
             <path class="shield-check" d="M8.5 11.8l2.4 2.4 4.6-4.7"/>
           </svg>
-          <h3>Private by design</h3>
-          <p>Your audio never leaves this machine. Recognition runs on-device with Whisper - no servers, no accounts, no telemetry. The off switch for the cloud is that there is no cloud.</p>
-          <div class="card-tag">100% local</div>
+          <h3>Keep your words on your PC</h3>
+          <p>Download a model once and dictate offline. If you choose OpenRouter for transcription or AI editing, that step uses the cloud.</p>
+          <div class="card-tag">Local mode</div>
         </article>
         <article class="card reveal-io">
           <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path class="bolt" d="M13 2 4 14h6l-1 8 9-12h-6l1-8z"/>
           </svg>
-          <h3>Fast</h3>
-          <p>GPU-accelerated transcription. Release the key - the text is already there.</p>
+          <h3>Use your CPU or GPU</h3>
+          <p>Run Parakeet on your CPU or use a compatible graphics card with Whisper.</p>
         </article>
         <article class="card reveal-io">
           <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -154,84 +125,72 @@
             <path d="M9.2 9.5c.3-1 1.4-1.7 2.8-1.7 1.7 0 3 .8 3 2 0 2-5.6 1.6-5.6 3.8 0 1.2 1.3 2 3 2 1.4 0 2.4-.6 2.8-1.6"/>
             <path d="M12 5.8v12.4" class="strike"/>
           </svg>
-          <h3>Free, forever</h3>
-          <p>No trial, no "pro" tier, no word limits. It is yours.</p>
+          <h3>Free to use offline</h3>
+          <p>Local dictation needs no account. Optional cloud services use your own OpenRouter key.</p>
         </article>
         <article class="card card-wide reveal-io">
           <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <rect x="2.5" y="4.5" width="19" height="13" rx="2"/>
             <path d="M6 8h.01M9.5 8h.01M13 8h.01M16.5 8h.01M6 11h.01M9.5 11h.01M13 11h.01M16.5 11h.01M7 14h10"/>
           </svg>
-          <h3>Works in every app</h3>
-          <p>Browsers, IDEs, chats, terminals - anywhere a cursor blinks. Custom dictionary for your jargon, snippets for boilerplate, automatic filler-word cleanup.</p>
-          <div class="card-tag">any text field</div>
+          <h3>Get names and phrases right</h3>
+          <p>Add a surname or product name to your dictionary. Save a sign-off as a snippet, then say “my signature” to insert the whole thing.</p>
+          <div class="card-tag">Dictionary</div>
         </article>
       </div>
     </section>
 
     <!-- ============ HOW IT WORKS ============ -->
-    <section class="how">
-      <h2 class="section-title reveal-io">Speaking is <em class="x-faster">3-5&times;</em> faster<br>than typing</h2>
-      <div class="speed-compare reveal-io">
-        <div class="speed-row">
-          <span class="speed-label">Voice</span>
-          <div class="speed-bar"><div class="speed-fill speed-voice"></div></div>
-          <span class="speed-wpm">~150 wpm</span>
-        </div>
-        <div class="speed-row">
-          <span class="speed-label">Typing</span>
-          <div class="speed-bar"><div class="speed-fill speed-typing"></div></div>
-          <span class="speed-wpm">~40 wpm</span>
-        </div>
-        <p class="speed-note">Average conversational speech vs average typing speed.</p>
-      </div>
+    <section class="how" id="how">
+      <h2 class="section-title reveal-io">How it works</h2>
       <ol class="steps">
         <li class="step reveal-io">
           <span class="step-num">01</span>
-          <h3>Hold</h3>
-          <p>Press and hold your hotkey - any combo you like.</p>
+          <h3>Hold the key</h3>
+          <p>Click in a message, document or search box. Hold Right Ctrl, or set your own shortcut.</p>
         </li>
-        <li class="step reveal-io" style="--d:.1s">
+        <li class="step reveal-io">
           <span class="step-num">02</span>
-          <h3>Speak</h3>
-          <p>Say it like you would say it. Quiet voice at 2 AM works too.</p>
+          <h3>Speak naturally</h3>
+          <p>For a longer note, tap the up arrow to keep recording hands-free. Press Esc to cancel.</p>
         </li>
-        <li class="step reveal-io" style="--d:.2s">
+        <li class="step reveal-io">
           <span class="step-num">03</span>
-          <h3>Release</h3>
-          <p>Clean, punctuated text appears right where your cursor is.</p>
+          <h3>Release to paste</h3>
+          <p>Let go of the shortcut or click Stop. Aerra Voice inserts the transcript at your cursor.</p>
         </li>
       </ol>
     </section>
 
     <!-- ============ FINAL CTA ============ -->
-    <section class="outro reveal-io">
+    <section class="outro reveal-io" id="downloads">
       <div class="glow glow-outro" aria-hidden="true"></div>
-      <h2>Stop typing.<br>Start talking.</h2>
+      <img width="58" height="58" src="voice.svg" alt="">
+      <h2>Downloads</h2>
+      <p>Get the Aerra Voice 0.1.7 for Windows. On macOS, the latest available version is Voice Typer 1.1.1.</p>
       <div class="cta-row">
-        <a class="btn-primary btn-big" href="https://github.com/BapeJKM/voice-typer-releases/releases/latest/download/VoiceTyperSetup.exe">
+        <a class="btn-primary btn-big" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.7/AerraVoiceSetup-0.1.7.exe">
           <svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true">
             <path d="M0 2.3 6.5 1.4v6.3H0V2.3zM7.3 1.3 16 0v7.7H7.3V1.3zM0 8.5h6.5v6.3L0 13.9V8.5zm7.3 0H16V16l-8.7-1.2V8.5z"/>
           </svg>
-          Download for Windows
+          Aerra Voice for Windows
         </a>
-        <a class="btn-ghost" href="https://github.com/BapeJKM/voice-typer-releases/releases/latest/download/VoiceTyper.dmg">
+        <a class="btn-ghost" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/v1.1.1/VoiceTyper.dmg">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
             <path d="M11.6 8.5c0-1.6 1.3-2.4 1.4-2.4-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6-.5 0-1.3-.6-2.1-.6-1.1 0-2.1.6-2.7 1.6-1.1 2-.3 4.9.8 6.5.6.8 1.2 1.7 2.1 1.7.8 0 1.1-.5 2.1-.5s1.3.5 2.1.5c.9 0 1.5-.8 2-1.6.6-.9.9-1.8.9-1.9 0 0-1.7-.7-1.7-2.6zM10 3.6c.4-.5.7-1.3.6-2-.6 0-1.4.4-1.8 1-.4.4-.8 1.2-.7 1.9.7.1 1.4-.4 1.9-.9z"/>
           </svg>
-          Download for macOS
+          Voice Typer for macOS
         </a>
-        <a class="btn-ghost" href="https://github.com/BapeJKM" target="_blank" rel="noopener">GitHub &#8599;</a>
       </div>
     </section>
   </main>
 
   <footer class="footer">
-    <span>Voice Typer</span>
+    <a class="footer-brand" href="#top"><img src="voice.svg" width="24" height="24" alt="">Aerra Voice</a>
     <span class="footer-sep" aria-hidden="true"></span>
-    <a href="https://github.com/BapeJKM" target="_blank" rel="noopener">github.com/BapeJKM</a>
+    <a href="https://github.com/BapeJKM/voice-typer-releases/releases" aria-label="GitHub releases" target="_blank" rel="noopener">Release notes ↗</a>
   </footer>
 
-  <script src="script.js?v=3"></script>
+  <script src="script.js?v=4"></script>
 </body>
 </html>
