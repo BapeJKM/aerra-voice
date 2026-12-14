@@ -49,6 +49,11 @@ export function homePage(app) {
         s.engine === "local" && s.gpu.name
           ? h("span.meta-tag", { title: s.gpu.name }, h("span", null, s.gpu.name.replace(/^NVIDIA GeForce /, ""))) : null),
       app.long && s.state === "transcribing" ? longLine : null,
+      app.newVersion ? h("div.notice.info", { role: "status" },
+        icon("download"),
+        h("p", null, t("update_ready", { v: app.newVersion })),
+        h("button.btn.small.primary", { type: "button", disabled: app.updating, onclick: () => app.installUpdate() },
+          t(app.updating ? "update_downloading" : "install_update"))) : null,
       s.engine_ready ? null : h("div.notice", { role: "alert" },
         icon("alert"),
         h("p", null, t(s.not_ready_key)),
@@ -94,7 +99,7 @@ export function homePage(app) {
   refresh();
 
   const off = app.on((kind) => {
-    if (kind === "status" || kind === "state" || kind === "settings") renderHero();
+    if (kind === "status" || kind === "state" || kind === "settings" || kind === "update") renderHero();
     if (kind === "dictation") refresh();
     if (kind === "long") renderLong(app.long);
   });

@@ -7,7 +7,7 @@
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.24">Release notes</a>
+  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -16,14 +16,14 @@ The same app translates. Select a message you received and read it in your langu
 
 Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
 
-## Download 0.1.24
+## Download 0.1.25
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.24/AerraVoiceSetup-0.1.24.exe) · EXE | <kbd>Right Ctrl</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.24/AerraVoice-0.1.24-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.25/AerraVoiceSetup-0.1.25.exe) · EXE | <kbd>Right Ctrl</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.25/AerraVoice-0.1.25-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.24) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25) list file checksums.
 
 ## What you get in one app
 
@@ -121,7 +121,9 @@ Aerra Voice is free. OpenRouter bills your account for each translation and read
 <details>
 <summary><strong>How do I update?</strong></summary>
 
-Download the new installer from [voice.aerra.io](https://voice.aerra.io/#downloads) and run it over the installed version. Your settings, dictionary and history stay. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
+On Windows, from 0.1.25 on, the app updates itself. It checks for a new version shortly after it starts and every few hours. When one is out, Home shows it with an **Update** button: the app downloads the installer, checks its signature, installs it and restarts. You can also check by hand in **Settings > About**.
+
+Versions up to 0.1.25 have no automatic updates. Install 0.1.25 over them once, and later versions arrive on their own. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
 
 </details>
 
@@ -131,7 +133,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Source ZIPs for each platform are attached to the [0.1.24 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.24).
+Source ZIPs for each platform are attached to the [0.1.25 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 

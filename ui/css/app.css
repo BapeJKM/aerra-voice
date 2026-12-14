@@ -126,6 +126,8 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
   color: var(--warning);
   font-size: 13.5px;
 }
+.notice.info { background: var(--accent-soft); color: var(--text); }
+.notice.info svg { color: var(--accent); }
 .notice svg { width: 18px; height: 18px; flex: none; }
 .notice p { flex: 1; margin: 0; }
 

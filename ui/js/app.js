@@ -29,6 +29,10 @@ export const app = {
   /** Long-transcription countdown { text, progress } or null. */
   long: /** @type {{ text: string, progress: number|null } | null} */ (null),
   listeners: new Set(),
+  /** Newer version found by the background check, e.g. "0.1.26", or null. */
+  newVersion: /** @type {string|null} */ (null),
+  /** True while the update downloads and the installer starts. */
+  updating: false,
   /**
    * Save a settings patch. Updates run one after another; pass a function to build the patch from
    * the latest settings (lists such as the dictionary). Returns the new settings, or null on
@@ -54,6 +58,15 @@ export const app = {
   on(fn) { app.listeners.add(fn); return () => app.listeners.delete(fn); },
   emit(kind, data) { for (const fn of app.listeners) fn(kind, data); },
   go(route) { location.hash = "#" + route; },
+  /** Download and install the found update; the app restarts when it succeeds. */
+  async installUpdate() {
+    if (app.updating) return;
+    app.updating = true;
+    app.emit("update");
+    try { await invoke("install_update"); }
+    catch (e) { toastError(e); }
+    finally { app.updating = false; app.emit("update"); }
+  },
   toast,
   toastError,
 };
@@ -118,6 +131,21 @@ async function start() {
   window.addEventListener("unhandledrejection", (e) => { e.preventDefault(); toastError(e.reason); });
   route();
   if (app.settings.setup_complete === false) setupModels(app).catch(app.toastError);
+  setTimeout(checkUpdate, UPDATE_FIRST_CHECK_MS);
+  setInterval(checkUpdate, UPDATE_CHECK_EVERY_MS);
+}
+
+const UPDATE_FIRST_CHECK_MS = 20_000;
+const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
+
+/** Quiet background check. Builds without update signing answer update_unavailable: no notice. */
+async function checkUpdate() {
+  if (app.updating) return;
+  try {
+    const r = await invoke("check_update");
+    const version = r.available ? r.version : null;
+    if (version !== app.newVersion) { app.newVersion = version; app.emit("update"); }
+  } catch { /* offline or unsigned build: the Settings button still reports it */ }
 }
 
 function applyLook() {

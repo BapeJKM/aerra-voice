@@ -9,7 +9,16 @@ $env:CARGO_TARGET_DIR = [IO.Path]::GetFullPath($TargetDirectory)
 $release = Join-Path $env:CARGO_TARGET_DIR 'release'
 $signingNames = 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
 $signing = @{}
+$updater = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'updater.json') | ConvertFrom-Json
+$version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'tauri.conf.json') | ConvertFrom-Json).version
 if ($SignedUpdates) {
+    # Endpoint and public key are committed in updater.json; the private key stays outside the repo.
+    if (!$env:AERRA_VOICE_UPDATE_URL) { $env:AERRA_VOICE_UPDATE_URL = $updater.endpoint }
+    if (!$env:AERRA_VOICE_UPDATE_PUBKEY) { $env:AERRA_VOICE_UPDATE_PUBKEY = $updater.pubkey }
+    $defaultKey = Join-Path $HOME '.tauri/aerra-voice-updater.key'
+    if (!$env:TAURI_SIGNING_PRIVATE_KEY -and (Test-Path -LiteralPath $defaultKey -PathType Leaf)) {
+        $env:TAURI_SIGNING_PRIVATE_KEY = $defaultKey
+    }
     foreach ($name in 'AERRA_VOICE_UPDATE_URL', 'AERRA_VOICE_UPDATE_PUBKEY', 'TAURI_SIGNING_PRIVATE_KEY') {
         if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
             throw "Signed updates require $name."
@@ -76,7 +85,32 @@ try {
         }
     }
     & (Join-Path $cli 'node_modules/.bin/tauri.cmd') bundle --bundles nsis --ci --config $override
-    exit $LASTEXITCODE
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($SignedUpdates) {
+        # Release files: the installer under its public name and latest.json, the manifest the
+        # installed apps read from the newest GitHub release.
+        $nsis = Join-Path $release "bundle/nsis/Aerra Voice_${version}_x64-setup.exe"
+        $signature = "$nsis.sig"
+        if (!(Test-Path -LiteralPath $signature -PathType Leaf)) { throw "Missing update signature: $signature" }
+        $out = Join-Path $release 'update'
+        New-Item -ItemType Directory -Force -Path $out | Out-Null
+        Copy-Item -LiteralPath $nsis -Destination (Join-Path $out "AerraVoiceSetup-$version.exe") -Force
+        $manifest = [ordered]@{
+            version = $version
+            notes = "Aerra Voice $version"
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ", [Globalization.CultureInfo]::InvariantCulture)
+            platforms = [ordered]@{
+                'windows-x86_64' = [ordered]@{
+                    signature = (Get-Content -Raw -LiteralPath $signature).Trim()
+                    url = $updater.releaseUrl.Replace('{version}', $version)
+                }
+            }
+        }
+        $json = $manifest | ConvertTo-Json -Depth 4
+        [IO.File]::WriteAllText((Join-Path $out 'latest.json'), $json, [Text.UTF8Encoding]::new($false))
+        Write-Host "Update files: $out"
+    }
+    exit 0
 }
 finally {
     foreach ($name in $signing.Keys) {

@@ -402,8 +402,12 @@ const mock = (() => {
     cancel_dictation: () => { locked = false; levelsOn(false); setState("idle"); },
     set_pill_interactive: () => {},
     open_main_window: () => {},
-    check_update: () => new Promise((r) => setTimeout(() => r({ available: false, version: null }), 600)),
-    install_update: () => {},
+    // ?mock-update in the URL pretends a newer version exists, to preview the update notice.
+    check_update: () => new Promise((r) => setTimeout(() => {
+      const available = new URLSearchParams(location.search).has("mock-update");
+      r({ available, version: available ? "0.1.99" : null });
+    }, 600)),
+    install_update: () => new Promise((r) => setTimeout(r, 2000)),
   };
 
   return {

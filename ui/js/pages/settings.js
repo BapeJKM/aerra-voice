@@ -25,6 +25,7 @@ function row(title, hint, ...controls) {
 }
 
 export function settingsPage(app) {
+  aboutResult = null; // a check result belongs to this visit only
   const engineCleanups = [];
   const editorCleanups = [];
   // Tray changes arrive through the same settings event as local edits.
@@ -80,6 +81,7 @@ export function settingsPage(app) {
   requestAnimationFrame(markCurrent);
 
   const off = app.on((kind) => {
+    if (kind === "update") { renderers.about(); return; }
     if (kind !== "status" && kind !== "settings") return;
     if (engineKey() !== lastEngineKey) renderers.engine();
     if (kind !== "settings") return;
@@ -682,30 +684,34 @@ function renderBehavior(app, box) {
 
 // --- About ------------------------------------------------------------------------------------
 
+/** Result of the last manual check while no update is pending: { text, bad } or null. */
+let aboutResult = null;
+
 function renderAbout(app, box) {
   const status = h("p.status-line", { role: "status" });
-  const btn = h("button.btn.small", { type: "button", onclick: async () => {
+  // A version found by the background check shows at once; the button checks again.
+  if (aboutResult?.bad) {
+    status.className = "status-line bad";
+    status.textContent = aboutResult.text;
+  } else if (app.newVersion) {
+    status.replaceChildren(t("update_found", { v: app.newVersion }), " ",
+      h("button.link-btn", { type: "button", disabled: app.updating, onclick: () => app.installUpdate() },
+        t(app.updating ? "update_downloading" : "install_update")));
+  } else if (aboutResult) {
+    status.textContent = aboutResult.text;
+  }
+  const btn = h("button.btn.small", { type: "button", disabled: app.updating, onclick: async () => {
     btn.disabled = true;
     status.className = "status-line";
     status.textContent = "…";
     try {
       const r = await invoke("check_update");
-      if (!r.available) { status.textContent = t("up_to_date"); return; }
-      status.replaceChildren(t("update_found", { v: r.version }), " ",
-        h("button.link-btn", { type: "button", onclick: async (event) => {
-        const install = event.currentTarget;
-        if (install.disabled) return;
-        install.disabled = btn.disabled = true;
-        try { await invoke("install_update"); }
-        catch (error) { app.toastError(error); }
-        finally { install.disabled = btn.disabled = false; }
-      } }, t("install_update")));
+      app.newVersion = r.available ? r.version : null;
+      aboutResult = { text: t("up_to_date"), bad: false };
     } catch (e) {
-      status.className = "status-line bad";
-      status.textContent = errorText(e);
-    } finally {
-      btn.disabled = false;
+      aboutResult = { text: errorText(e), bad: true };
     }
+    app.emit("update");
   } }, t("check_update"));
 
   box.replaceChildren(h("div.row", null,

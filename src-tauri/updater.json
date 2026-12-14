@@ -1,0 +1,5 @@
+{
+  "endpoint": "https://github.com/BapeJKM/voice-typer-releases/releases/latest/download/latest.json",
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDI1MzE2RDNCRTQwQzkxM0MKUldROGtRemtPMjB4SlF4eTlXejBOSHIzUVVCSVptNlk3NU01ZHhNNkttckVzcEUrVWpKUUdneW0K",
+  "releaseUrl": "https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v{version}/AerraVoiceSetup-{version}.exe"
+}
