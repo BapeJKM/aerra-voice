@@ -131,22 +131,6 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .notice svg { width: 18px; height: 18px; flex: none; }
 .notice p { flex: 1; margin: 0; }
 
-/* Home: try area */
-.try { display: block; padding: 14px 18px 16px; }
-.try-label { display: block; margin-bottom: 8px; color: var(--muted); font-size: 12.5px; font-weight: 500; }
-.try textarea {
-  display: block;
-  width: 100%;
-  min-height: 84px;
-  padding: 12px 14px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  font-size: 15px;
-  line-height: 1.6;
-  resize: vertical;
-}
-
 /* Home: stats */
 .stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .stat { padding: 16px 20px; }
@@ -252,6 +236,12 @@ h2 { margin: 0; font-size: 15px; font-weight: 600; letter-spacing: -0.01em; }
 .row.stack .row-control { justify-content: flex-start; max-width: none; }
 .value { min-width: 48px; color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; text-align: right; }
 .status-line { margin: 0; font-size: 12.5px; color: var(--muted); }
+.key-links { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; font-size: 12.5px; }
+/* The guide takes the row's full width under the label and the controls. */
+.key-guide { flex: 1 1 100%; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.key-guide p { margin: 0 0 8px; }
+.key-guide ol { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+.key-guide .link-btn { font-size: inherit; }
 .status-line.ok { color: var(--success); }
 .status-line.bad { color: var(--error); }
 

@@ -69,6 +69,12 @@ body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%
 .editor .icon-btn { position: absolute; top: 4px; right: 7px; width: 28px; height: 28px; }
 .quick-actions { display: flex; align-items: center; gap: 8px; padding-right: 13px; }
 .quick-actions .btn { flex: none; }
+.quick-hint.error { color: var(--error); }
+.quick-engine { flex: none; height: 30px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.quick-engine:hover { color: var(--text); background: var(--hover); }
+.quick-mic { flex: none; }
+.quick-mic[data-state="recording"] { color: var(--recording); }
+.quick-mic[data-state="transcribing"] { color: var(--accent); }
 .quick-tools .icon-btn[data-copied] { color: var(--success); }
 .quick-detected.error { max-height: 40px; overflow-y: auto; }
 .quick-head .picker-btn { border-color: transparent; background: var(--surface-2); }

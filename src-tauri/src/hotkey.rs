@@ -751,6 +751,20 @@ mod platform_hook {
         }
     }
 
+    /// The Ctrl+Alt layout these hook tests were written for, independent of the shipped defaults.
+    #[cfg(test)]
+    fn legacy_translate() -> crate::settings::Translate {
+        let keys = |k: &[&str]| Some(k.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>());
+        crate::settings::Translate {
+            dictate_hotkey: Some(crate::settings::DictateHotkey { mode: HotkeyMode::Ptt, keys: vec!["alt_r".into()] }),
+            text_keys: keys(&["ctrl_l", "alt_l", "t"]),
+            show_keys: keys(&["ctrl_l", "alt_l", "y"]),
+            next_keys: keys(&["ctrl_l", "alt_l", "l"]),
+            quick_keys: keys(&["ctrl_l", "alt_l", "space"]),
+            ..crate::settings::Translate::default()
+        }
+    }
+
     #[cfg(test)]
     fn translate_hook() -> (HookState, mpsc::Receiver<Action>) {
         let (actions, events) = mpsc::channel();
@@ -767,14 +781,14 @@ mod platform_hook {
             captured_down: BTreeSet::new(),
             translate: Vec::new(),
         };
-        hook.set_translate(&crate::settings::Translate::default());
+        hook.set_translate(&legacy_translate());
         (hook, events)
     }
 
     #[test]
     fn quick_opens_on_first_press_after_a_lost_trigger_release() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
         hook.set_translate(&t);
         let (ctrl, shift, key) = (0xa2, 0xa0, 0x54);
@@ -802,7 +816,7 @@ mod platform_hook {
     #[test]
     fn altgr_and_extra_modifiers_do_not_reconstruct_a_shortcut() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.dictate_hotkey = None;
         t.quick_keys = Some(vec!["alt_r".into(), "q".into()]);
         hook.set_translate(&t);
@@ -819,7 +833,7 @@ mod platform_hook {
     #[test]
     fn quick_recovers_a_missing_modifier_down_without_starting_other_actions() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
         hook.set_translate(&t);
         let (ctrl, shift, key) = (0xa2, 0xa0, 0x54);
@@ -832,7 +846,7 @@ mod platform_hook {
     #[test]
     fn paste_never_starts_translation_from_a_late_or_stale_shift() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
         t.dictate_hotkey = Some(crate::settings::DictateHotkey {
             mode: HotkeyMode::Ptt,
@@ -865,7 +879,7 @@ mod platform_hook {
     #[test]
     fn a_ctrl_whose_release_was_missed_never_completes_a_combo() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
         hook.set_translate(&t);
         // Ctrl went down, its key-up never reached the hook.
@@ -977,7 +991,7 @@ mod platform_hook {
     #[test]
     fn disabled_binding_never_fires() {
         let (mut hook, events) = translate_hook();
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.text_keys = None;
         t.dictate_hotkey = None;
         hook.set_translate(&t);
@@ -999,7 +1013,7 @@ mod platform_hook {
         hook.event(0xa2, true);
         hook.event(0xa4, true);
         hook.event(0x4c, true);
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.target = "Russian".into();
         hook.set_translate(&t);
         assert!(hook.event(0x4c, false).suppress, "the L key-up must not reach the app");
@@ -1013,7 +1027,7 @@ mod platform_hook {
     fn rebuild_while_translate_dictation_is_held_still_releases() {
         let (mut hook, events) = translate_hook();
         hook.event(0xa5, true);
-        let mut t = crate::settings::Translate::default();
+        let mut t = legacy_translate();
         t.style = crate::settings::TranslateStyle::Raw;
         hook.set_translate(&t);
         assert!(hook.event(0xa5, false).suppress);

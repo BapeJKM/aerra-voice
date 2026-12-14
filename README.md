@@ -7,7 +7,7 @@
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25">Release notes</a>
+  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -16,37 +16,37 @@ The same app translates. Select a message you received and read it in your langu
 
 Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
 
-## Download 0.1.25
+## Download 0.1.26
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.25/AerraVoiceSetup-0.1.25.exe) · EXE | <kbd>Right Ctrl</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.25/AerraVoice-0.1.25-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.26/AerraVoiceSetup-0.1.26.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.26/AerraVoice-0.1.26-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26) list file checksums.
 
 ## What you get in one app
 
 | You want to | Do this | Default keys on Windows |
 | :--- | :--- | :--- |
-| Write without typing | Hold the key, speak, let go | <kbd>Right Ctrl</kbd> |
-| Record a long note hands-free | Press <kbd>↑</kbd> while holding the key | <kbd>↑</kbd> |
-| Reply in another language | Write in yours, select it or leave the field as is, press the shortcut | <kbd>Left Ctrl</kbd> + <kbd>Left Alt</kbd> + <kbd>T</kbd> |
-| Read a message you received | Select it and press the shortcut. A small popup shows the translation | <kbd>Left Ctrl</kbd> + <kbd>Left Alt</kbd> + <kbd>Y</kbd> |
-| Speak and get the translation | Hold the key, speak your language, let go | <kbd>Right Alt</kbd> |
-| Translate something quickly | Open the translate window, type or paste, press Enter | <kbd>Left Ctrl</kbd> + <kbd>Left Alt</kbd> + <kbd>Space</kbd> |
-| Switch the target language | Jump to the next language in My languages | <kbd>Left Ctrl</kbd> + <kbd>Left Alt</kbd> + <kbd>L</kbd> |
+| Write without typing | Hold the keys, speak, let go | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| Record a long note hands-free | Press <kbd>Space</kbd> while holding the keys | <kbd>Space</kbd> |
+| Reply in another language | Write in yours, select it or leave the field as is, press the shortcut | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>Q</kbd> |
+| Read a message you received | Select it and press the shortcut. A small popup shows the translation | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>W</kbd> |
+| Speak and get the translation | Hold the keys, speak your language, let go | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>V</kbd> |
+| Translate something quickly | Open the translate window, type, paste or dictate with the microphone, press Enter | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>T</kbd> |
+| Switch the target language | Jump to the next language in My languages | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>E</kbd> |
 
 Every shortcut has its own **Change** button on the **Hotkeys** page. If a combination is already taken, Aerra Voice names the command that uses it.
 
-[![Home with the practice field, word counts and recent dictations](assets/home.png)](assets/home.png)
+[![Home with the dictation shortcut, word counts and recent dictations](assets/home.png)](assets/home.png)
 
 ## Quick start
 
 1. **Install the app.** On Windows, run the EXE. On Mac, open the DMG, drag Aerra Voice to Applications and allow microphone and Accessibility access.
 2. **Pick a speech model.** Setup recommends one for your computer. After the download, dictation works offline.
-3. **Try a sentence.** Click **Try it** on Home, hold your key, speak and let go. Under **Settings > Text output**, choose **Typing** to see phrases appear while you talk, or **Pasting** to insert the whole message when you stop.
-4. **Add your OpenRouter key** under **Settings** to turn on translation, cloud models and read-aloud.
+3. **Try a sentence.** Click into any app, for example a chat or a notes window, hold your keys, speak and let go. Under **Settings > Text output**, choose **Typing** to see phrases appear while you talk, or **Pasting** to insert the whole message when you stop.
+4. **Add your OpenRouter key** under **Settings** to turn on translation, cloud models and read-aloud. **Setup guide** next to the field walks through the account, credits and a key with a spending limit, and the app shows how much of the limit is left.
 
 <kbd>Esc</kbd> cancels a recording.
 
@@ -123,7 +123,7 @@ Aerra Voice is free. OpenRouter bills your account for each translation and read
 
 On Windows, from 0.1.25 on, the app updates itself. It checks for a new version shortly after it starts and every few hours. When one is out, Home shows it with an **Update** button: the app downloads the installer, checks its signature, installs it and restarts. You can also check by hand in **Settings > About**.
 
-Versions up to 0.1.25 have no automatic updates. Install 0.1.25 over them once, and later versions arrive on their own. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
+Versions up to 0.1.24 have no automatic updates. Install the current version over them once, and later versions arrive on their own. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
 
 </details>
 
@@ -133,7 +133,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Source ZIPs for each platform are attached to the [0.1.25 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.25).
+Source ZIPs for each platform are attached to the [0.1.26 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 

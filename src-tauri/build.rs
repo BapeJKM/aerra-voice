@@ -74,6 +74,8 @@ fn main() {
             "cancel_dictation",
             "set_pill_interactive",
             "open_main_window",
+            "open_link",
+            "quick_dictation",
             "check_update",
             "install_update",
             "list_translate_languages",

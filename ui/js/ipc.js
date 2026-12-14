@@ -94,7 +94,7 @@ const mock = (() => {
     microphone: null,
     preroll_ms: 300,
     gain: { mode: "auto", manual_db: 20 },
-    hotkey: { mode: "ptt", keys: ["ctrl_r"], lock_key: "up" },
+    hotkey: { mode: "ptt", keys: ["ctrl_l", "win_l"], lock_key: "space" },
     basic_cleanup: true,
     setup_complete: true,
     ai_cleanup: { prompt:null, enabled: false, model: "~openai/gpt-luna-latest", local_model:null },
@@ -111,16 +111,16 @@ const mock = (() => {
       { trigger: "подпись", text: "С уважением,\nAlex" },
     ],
     translate: {
-      model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null,
+      model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null, quick_engine:null,
       favorites: ["English (US)", "Russian"],
       target: "English (US)",
       style: "chat",
       formality: "auto",
-      dictate_hotkey: { mode: "ptt", keys: ["alt_r"] },
-      text_keys: ["ctrl_l", "alt_l", "t"],
-      show_keys: ["ctrl_l", "alt_l", "y"],
-      next_keys: ["ctrl_l", "alt_l", "l"],
-      quick_keys: ["ctrl_l", "alt_l", "space"],
+      dictate_hotkey: { mode: "ptt", keys: ["ctrl_l", "shift_l", "v"] },
+      text_keys: ["ctrl_l", "shift_l", "q"],
+      show_keys: ["ctrl_l", "shift_l", "w"],
+      next_keys: ["ctrl_l", "shift_l", "e"],
+      quick_keys: ["ctrl_l", "shift_l", "t"],
     },
   };
 
@@ -216,6 +216,7 @@ const mock = (() => {
     return (CODES[t.target] || t.target.slice(0, 2).toUpperCase()) + " · " + tone;
   }
 
+  let quick = false;
   function setState(next, extra = {}) {
     state = next;
     emit("state_changed", { state, ...extra });
@@ -330,7 +331,10 @@ const mock = (() => {
       emit("status_changed", { status: status() });
     },
     check_api_key: ({ provider }) => new Promise((r) => setTimeout(
-      () => r(keys[provider] ? { ok: true, message_key: "key_ok" } : { ok: false, message_key: "key_missing" }), 700)),
+      () => r(keys[provider]
+        ? { ok: true, message_key: "key_ok", usage: { limit: 5, remaining: 3.2, reset: "monthly", monthly: 1.8 } }
+        : { ok: false, message_key: "key_missing" }), 700)),
+    open_link: ({ link }) => { console.info("open_link", link); },
     cancel_capture: ({ ticket }) => {
       latestTicket = Math.max(latestTicket, ticket);
       if (ticket === activeTicket) cancelCapture?.();
@@ -375,7 +379,8 @@ const mock = (() => {
       };
     },
     copy_text: ({ text }) => navigator.clipboard?.writeText(text),
-    start_dictation: () => { recStart = Date.now(); locked = false; setState("recording"); levelsOn(true); },
+    start_dictation: () => { recStart = Date.now(); locked = false; quick = false; setState("recording"); levelsOn(true); },
+    quick_dictation: () => { recStart = Date.now(); locked = false; quick = true; setState("recording"); levelsOn(true); },
     lock_dictation: () => {
       if (state !== "recording") return err("not_recording");
       if (settings.hotkey.mode !== "ptt") return;
@@ -395,6 +400,7 @@ const mock = (() => {
         const item = { id: "h" + Date.now(), ts: Date.now() / 1000, text, words: 8, engine: settings.engine };
         history = [item, ...history];
         store.save("history", history);
+        if (quick) emit("quick_dictation", { text });
         setState("idle");
         emit("dictation_done", { item });
       }, Math.max(600, eta_ms));

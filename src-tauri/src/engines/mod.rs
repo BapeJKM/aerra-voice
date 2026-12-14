@@ -24,7 +24,7 @@ use std::{
     },
 };
 
-pub use cloud::{check_key, client, Cloud, CloudModel, SpeechModel};
+pub use cloud::{check_key, client, Cloud, CloudModel, KeyLimit, SpeechModel};
 pub(crate) use cloud::{transcription_client, wait_for_http};
 
 pub const PARAKEET_ID: &str = "parakeet-v3";

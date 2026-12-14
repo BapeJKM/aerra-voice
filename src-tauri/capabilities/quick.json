@@ -14,6 +14,9 @@
     "allow-speak-text",
     "allow-quick-translate",
     "allow-close-quick",
+    "allow-quick-dictation",
+    "allow-stop-dictation",
+    "allow-cancel-dictation",
     "allow-list-translate-languages"
   ]
 }

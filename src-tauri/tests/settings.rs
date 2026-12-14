@@ -1,4 +1,4 @@
-use aerra_voice::settings::{Provider, SettingsStore};
+use aerra_voice::settings::{Provider, Settings, SettingsStore};
 use serde_json::json;
 use std::{cell::RefCell, fs};
 
@@ -23,7 +23,7 @@ fn merges_nested_patch_and_persists_only_valid_settings() {
 }
 
 #[test]
-fn lock_key_defaults_to_up_and_is_independent_of_dictation_and_escape() {
+fn lock_key_has_a_platform_default_and_is_independent_of_dictation_and_escape() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("settings.json"),
@@ -31,6 +31,7 @@ fn lock_key_defaults_to_up_and_is_independent_of_dictation_and_escape() {
     )
     .unwrap();
     let mut store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    // This file predates the lock key, so it keeps Up.
     assert_eq!(store.get().hotkey.lock_key, "up");
     for invalid in ["esc", "t", "c", "unknown"] {
         assert!(store
@@ -85,7 +86,8 @@ fn migrates_legacy_shapes_and_scrubs_secrets_after_storing_them() {
         json!({"enabled": true, "model": "~openai/gpt-luna-latest", "local_model": null, "prompt":null})
     );
     assert_eq!(settings["hotkey"]["keys"], json!(["alt_r"]));
-    assert!(settings["translate"]["dictate_hotkey"].is_null());
+    // Right Alt no longer clashes with a translation default, so those stay as shipped.
+    assert_eq!(settings["translate"]["dictate_hotkey"], serde_json::to_value(Settings::default().translate.dictate_hotkey).unwrap());
     assert_eq!(
         settings["gain"],
         json!({"mode": "manual", "manual_db": 0.0})
@@ -128,7 +130,7 @@ fn damaged_pre_translation_profile_keeps_its_dictation_key() {
     let store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
     assert!(store.recovered);
     assert_eq!(store.get().hotkey.keys, ["alt_r"]);
-    assert!(store.get().translate.dictate_hotkey.is_none());
+    assert_eq!(store.get().translate.dictate_hotkey, Settings::default().translate.dictate_hotkey);
 }
 
 #[test]

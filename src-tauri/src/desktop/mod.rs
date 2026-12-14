@@ -80,6 +80,8 @@ pub fn run() {
             commands::cancel_dictation,
             commands::set_pill_interactive,
             commands::open_main_window,
+            commands::open_link,
+            commands::quick_dictation,
             commands::check_update,
             commands::install_update,
             commands::list_translate_languages,

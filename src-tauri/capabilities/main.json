@@ -35,6 +35,7 @@
     "allow-cancel-dictation",
     "allow-set-pill-interactive",
     "allow-open-main-window",
+    "allow-open-link",
     "allow-check-update",
     "allow-install-update",
     "allow-list-translate-languages"

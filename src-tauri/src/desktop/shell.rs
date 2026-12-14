@@ -353,6 +353,56 @@ pub async fn install_update(app: &AppHandle) -> Result<(), &'static str> {
     app.restart();
 }
 
+/// Help pages the interface may open, by name. The webview never passes a URL itself.
+pub(crate) fn link_url(link: &str) -> Option<&'static str> {
+    Some(match link {
+        "openrouter" => "https://openrouter.ai/",
+        "openrouter_keys" => "https://openrouter.ai/settings/keys",
+        "openrouter_credits" => "https://openrouter.ai/settings/credits",
+        _ => return None,
+    })
+}
+
+/// Open a help page from `link_url` in the default browser.
+pub fn open_link(link: &str) -> Result<(), &'static str> {
+    let url = link_url(link).ok_or("invalid_setting")?;
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+        let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+        let (verb, target) = (wide("open"), wide(url));
+        // ShellExecuteW reports success with a value above 32.
+        let result = unsafe {
+            ShellExecuteW(std::ptr::null_mut(), verb.as_ptr(), target.as_ptr(), std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+        };
+        if result as isize <= 32 {
+            return Err("open_failed");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("open")
+        .arg(url)
+        .status()
+        .ok()
+        .filter(|status| status.success())
+        .ok_or("open_failed")?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod link_tests {
+    use super::link_url;
+
+    #[test]
+    fn only_known_https_pages_open() {
+        for name in ["openrouter", "openrouter_keys", "openrouter_credits"] {
+            assert!(link_url(name).unwrap().starts_with("https://openrouter.ai/"));
+        }
+        assert_eq!(link_url("https://example.com"), None);
+        assert_eq!(link_url(""), None);
+    }
+}
+
 const BUBBLE_WIDTH: f64 = 360.0;
 /// The tallest the popup grows (the page sizes itself up to this).
 const BUBBLE_MAX_HEIGHT: f64 = 420.0;

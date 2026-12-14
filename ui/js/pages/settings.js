@@ -268,16 +268,46 @@ async function loadModels(app, list, cleanups, editing=false) {
 
 /** API key row: saved state, replace, delete, check. Keys never come back from the backend. */
 function keyRow(app, provider) {
-  const wrap = h("div.row");
+  const wrap = h("div.row.key-row");
   const status = h("p.status-line", { role: "status" });
+  const usage = h("p.status-line");
+  let lastUsage = null;
+  let guideOpen = false;
+  let editingNow = false;
+
+  const open = (link) => invoke("open_link", { link }).catch(app.toastError);
+  const linkBtn = (label, link, extra = {}) =>
+    h("button.link-btn", { type: "button", onclick: () => open(link), ...extra }, label);
+
+  /** Steps from account to saved key, each with the OpenRouter page it needs. */
+  function guide() {
+    const step = (key, label, link) => h("li", null, t(key), label ? " " : null, label ? linkBtn(label, link) : null);
+    return h("div.key-guide", { id: "key-guide-" + provider },
+      h("p", null, t("key_guide_intro")),
+      h("ol", null,
+        step("key_guide_1", "OpenRouter", "openrouter"),
+        step("key_guide_2", t("key_add_credits"), "openrouter_credits"),
+        step("key_guide_3", "API keys", "openrouter_keys"),
+        step("key_guide_4")));
+  }
 
   async function render(editing = false) {
+    editingNow = editing;
     let has = false;
     try { has = await invoke("has_api_key", { provider }); } catch (e) { app.toastError(e); }
+    const guideBtn = h("button.link-btn", {
+      type: "button", "aria-expanded": String(guideOpen), "aria-controls": "key-guide-" + provider,
+      onclick: () => { guideOpen = !guideOpen; render(editing); },
+    }, t("key_guide"));
+    // Help sits under the key: the pages someone needs next, without leaving Settings.
+    const links = h("div.key-links", null, ...(has
+      ? [linkBtn(t(lastUsage?.limit != null ? "key_change_limit" : "key_set_limit"), "openrouter_keys"),
+        linkBtn(t("key_add_credits"), "openrouter_credits"), guideBtn]
+      : [linkBtn(t("key_get"), "openrouter_keys"), guideBtn]));
     const title = h("div.row-label", null,
       h("div.row-title", null, t("s_api_key") + " · " + t("engine_" + provider)),
       has && !editing ? h("div.row-hint", null, t("key_saved")) : null,
-      status);
+      status, has ? usage : null, links);
 
     let controls;
     if (has && !editing) {
@@ -287,6 +317,8 @@ function keyRow(app, provider) {
         h("button.btn.small.danger", { type: "button", onclick: async () => {
           try { await invoke("delete_api_key", { provider }); } catch (e) { app.toastError(e); }
           status.textContent = "";
+          usage.textContent = "";
+          lastUsage = null;
           render();
         } }, t("delete")),
       ];
@@ -307,7 +339,7 @@ function keyRow(app, provider) {
       }, input, h("button.btn.primary.small", { type: "submit" }, t("save")),
         editing ? h("button.btn.small", { type: "button", onclick: () => render(false) }, t("cancel")) : null)];
     }
-    wrap.replaceChildren(title, h("div.row-control", null, controls));
+    wrap.replaceChildren(...[title, h("div.row-control", null, controls), guideOpen ? guide() : null].filter(Boolean));
   }
 
   async function check() {
@@ -317,6 +349,11 @@ function keyRow(app, provider) {
       const r = await invoke("check_api_key", { provider });
       status.className = "status-line " + (r.ok ? "ok" : "bad");
       status.textContent = t(r.message_key);
+      const hadLimit = lastUsage?.limit != null;
+      lastUsage = r.usage || null;
+      usage.textContent = lastUsage ? usageText(lastUsage) : "";
+      // The link says Change limit once the key turns out to have one.
+      if ((lastUsage?.limit != null) !== hadLimit) render(editingNow);
     } catch (e) {
       status.className = "status-line bad";
       status.textContent = errorText(e);
@@ -324,7 +361,22 @@ function keyRow(app, provider) {
   }
 
   render();
+  // A saved key shows its limit at once, like the web translator does.
+  invoke("has_api_key", { provider }).then((has) => { if (has) check(); }).catch(() => {});
   return wrap;
+}
+
+/** One line about the key's spend and limit, from check_api_key's usage. */
+function usageText(u) {
+  const lang = getLanguage();
+  const money = (n) => new Intl.NumberFormat(lang, { style: "currency", currency: "USD" }).format(n);
+  const period = t("key_period_" + (["daily", "weekly", "monthly"].includes(u.reset) ? u.reset : "total"));
+  if (u.limit != null) {
+    return u.remaining != null
+      ? t("key_usage_limit", { left: money(u.remaining), limit: money(u.limit), period })
+      : t("key_usage_limit_only", { limit: money(u.limit), period });
+  }
+  return t("key_usage_none") + (u.monthly != null ? " " + t("key_usage_month", { spent: money(u.monthly) }) : "");
 }
 
 // --- Language ---------------------------------------------------------------------------------

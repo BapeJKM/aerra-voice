@@ -1,4 +1,4 @@
-// Home: how to dictate, readiness, a field to try it, word stats, recent dictations.
+// Home: how to dictate, readiness, word stats, recent dictations.
 
 import { invoke, keyLabel } from "../ipc.js";
 import { t, getLanguage, modelName } from "../i18n.js";
@@ -13,7 +13,6 @@ export function homePage(app) {
   const longLine = h("div.long", { role: "status" },
     h("div.long-text", null, longLabel, longTime),
     h("div.progress.wide", null, longBar));
-  const tryArea = h("textarea", { rows: 3, spellcheck: "false", "aria-label": t("try_label") });
   const stats = h("section.box.stats");
   const recentList = h("div");
 
@@ -60,7 +59,6 @@ export function homePage(app) {
         h("button.btn.small.primary", { type: "button", onclick: () => app.go("settings/engine") },
           t(s.not_ready_key === "model_missing" ? "fix_model" : "fix_key"))),
     ].filter(Boolean));
-    tryArea.placeholder = t("try_placeholder", { key: s.hotkey_label });
   }
 
   function wave() {
@@ -106,7 +104,6 @@ export function homePage(app) {
 
   const el = h("div.page", null,
     hero,
-    h("label.box.try", null, h("span.try-label", null, t("try_label")), tryArea),
     stats,
     h("section.box", null,
       h("div.box-head", null,

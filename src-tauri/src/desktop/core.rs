@@ -272,7 +272,12 @@ struct Recording {
     live: Option<LiveTyping>,
     /// Dictation with translation: translate before pasting.
     translate: bool,
+    /// Started by the Translate window's microphone: the text goes into that window, not pasted.
+    to_quick: bool,
 }
+
+/// OpenRouter recognition model for the Translate window, the web translator's default.
+pub const QUICK_CLOUD_MODEL: &str = "microsoft/mai-transcribe-2.5";
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct IpcError {
@@ -1074,6 +1079,31 @@ impl Core {
     }
 
     fn start_with(self: &Arc<Self>, action: Action, translate: bool) -> Result<(), &'static str> {
+        self.start_session(action, translate, None)
+    }
+
+    /// Dictation from the Translate window's microphone, with that window's recognition engine.
+    pub fn start_quick(self: &Arc<Self>) -> Result<(), &'static str> {
+        let engine = {
+            let store = lock(&self.settings);
+            let s = store.get();
+            s.translate.quick_engine.unwrap_or(s.engine)
+        };
+        self.start_session(Action::Start, false, Some(engine))?;
+        // Paused, or a hotkey dictation already runs: the window must not wait for this one.
+        let started = lock(&self.session)
+            .recording
+            .as_ref()
+            .is_some_and(|recording| recording.to_quick);
+        if started { Ok(()) } else { Err("dictation_busy") }
+    }
+
+    fn start_session(
+        self: &Arc<Self>,
+        action: Action,
+        translate: bool,
+        quick: Option<Engine>,
+    ) -> Result<(), &'static str> {
         let mut session = lock(&self.session);
         if self.paused() {
             return Ok(());
@@ -1094,10 +1124,20 @@ impl Core {
             return Ok(());
         }
         let target = inject::foreground();
-        let (settings, variants) = {
+        let (mut settings, variants) = {
             let store = lock(&self.settings);
             (store.get().clone(), store.dictionary_variants().clone())
         };
+        if let Some(engine) = quick {
+            // Raw text for the translator: no typing, no AI rewrite.
+            settings.engine = engine;
+            if engine == Engine::Openrouter {
+                settings.cloud_model = QUICK_CLOUD_MODEL.into();
+            }
+            settings.output_mode = OutputMode::Paste;
+            settings.ai_cleanup.enabled = false;
+            settings.keep_in_clipboard = false;
+        }
         self.ready(&settings)?;
         // Publish before the blocking device start so Esc can reach the new session.
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -1139,6 +1179,7 @@ impl Core {
             variants,
             live,
             translate,
+            to_quick: quick.is_some(),
         });
         session.pending_stop = None;
         self.transition(&mut session, State::Recording, None, None);
@@ -1370,7 +1411,10 @@ impl Core {
         if recognized.cpu_fallback {
             self.notify("info", "device_cpu");
         }
-        if !text.is_empty() {
+        if !text.is_empty() && recording.to_quick {
+            shell::private_event(&self.app, "quick", "quick_dictation", json!({ "text": text }));
+            self.finish_output(text, settings.engine, stopped, audio_ms);
+        } else if !text.is_empty() {
             // Type mode always finishes through LiveTyping above. Never paste its audio again.
             debug_assert!(settings.output_mode == OutputMode::Paste || recording.translate);
             let result = self.clipboard_owner().and_then(|owner| {
@@ -1746,6 +1790,7 @@ mod tests {
                 variants: Default::default(),
                 live: None,
                 translate: false,
+                to_quick: false,
             }),
             ..Default::default()
         }

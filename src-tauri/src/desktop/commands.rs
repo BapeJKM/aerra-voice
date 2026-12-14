@@ -176,6 +176,8 @@ pub async fn delete_api_key(core: AppCore<'_>, provider: Provider) -> IpcResult<
 pub struct KeyCheck {
     ok: bool,
     message_key: &'static str,
+    /// Spend and limit when the key works.
+    usage: Option<engines::KeyLimit>,
 }
 
 #[tauri::command]
@@ -183,8 +185,8 @@ pub async fn check_api_key(provider: Provider) -> IpcResult<KeyCheck> {
     let Provider::Openrouter = provider;
     blocking(|| {
         let result = engines::check_key();
-        let message_key = match result {
-            Ok(()) => "key_ok",
+        let message_key = match &result {
+            Ok(_) => "key_ok",
             Err("invalid_key") => "invalid_key",
             Err("key_missing") => "key_missing",
             Err(_) => "network_error",
@@ -192,6 +194,7 @@ pub async fn check_api_key(provider: Provider) -> IpcResult<KeyCheck> {
         Ok(KeyCheck {
             ok: result.is_ok(),
             message_key,
+            usage: result.ok(),
         })
     })
     .await
@@ -361,6 +364,13 @@ pub async fn start_dictation(core: AppCore<'_>) -> IpcResult<()> {
     blocking(move || core.action(Action::Start).map_err(Into::into)).await
 }
 
+/// The Translate window's microphone: record, then `stop_dictation` puts the text there.
+#[tauri::command]
+pub async fn quick_dictation(core: AppCore<'_>) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.start_quick().map_err(Into::into)).await
+}
+
 #[tauri::command]
 pub fn lock_dictation(core: AppCore<'_>) -> IpcResult<()> {
     core.lock_dictation().map_err(Into::into)
@@ -385,6 +395,12 @@ pub fn set_pill_interactive(app: AppHandle, on: bool) -> IpcResult<()> {
 #[tauri::command]
 pub fn open_main_window(app: AppHandle, page: Option<String>) -> IpcResult<()> {
     shell::open_main(&app, page.as_deref()).map_err(Into::into)
+}
+
+/// Open one of the fixed help pages in the default browser. The page sends a name, never a URL.
+#[tauri::command]
+pub fn open_link(link: String) -> IpcResult<()> {
+    shell::open_link(&link).map_err(Into::into)
 }
 
 #[tauri::command]

@@ -108,13 +108,42 @@ fn key() -> CloudResult<String> {
     secrets::get(Provider::Openrouter)?.ok_or("key_missing")
 }
 
-pub fn check_key() -> CloudResult<()> {
+/// Spend and limit of the saved key, as OpenRouter's `/key` reports them. Dollars.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct KeyLimit {
+    pub limit: Option<f64>,
+    pub remaining: Option<f64>,
+    /// "daily", "weekly" or "monthly" when the limit resets; None for a total limit.
+    pub reset: Option<String>,
+    pub monthly: Option<f64>,
+}
+
+impl KeyLimit {
+    /// Reads `{ data: { limit, limit_remaining, limit_reset, usage_monthly } }`; missing or
+    /// non-numeric fields stay None, so a changed response never fails the key check.
+    pub fn from_response(body: &serde_json::Value) -> Self {
+        let data = &body["data"];
+        let num = |name: &str| data[name].as_f64().filter(|v| v.is_finite());
+        Self {
+            limit: num("limit"),
+            remaining: num("limit_remaining"),
+            reset: data["limit_reset"].as_str().map(str::to_owned),
+            monthly: num("usage_monthly"),
+        }
+    }
+}
+
+pub fn check_key() -> CloudResult<KeyLimit> {
     let key = key()?;
     let request = client()?
         .get(format!("{OPENROUTER}/key"))
         .bearer_auth(key)
         .timeout(CATALOG_TIMEOUT);
-    checked(request.send()).map(|_| ())
+    let response = checked(request.send())?;
+    Ok(response
+        .json::<serde_json::Value>()
+        .map(|body| KeyLimit::from_response(&body))
+        .unwrap_or_default())
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -1016,4 +1045,29 @@ fn live_cleanup_catalog() {
     println!("Available text models: {}", list.len());
     assert!(list.iter().any(|m| m.id == crate::settings::DEFAULT_EDITOR));
     assert!(list.iter().all(|m| !m.id.ends_with(":batch")));
+}
+
+#[cfg(test)]
+mod key_limit_tests {
+    use super::KeyLimit;
+
+    #[test]
+    fn reads_limit_fields() {
+        let body = serde_json::json!({"data": {
+            "limit": 5.0, "limit_remaining": 3.2, "limit_reset": "monthly", "usage_monthly": 1.8
+        }});
+        assert_eq!(KeyLimit::from_response(&body), KeyLimit {
+            limit: Some(5.0), remaining: Some(3.2), reset: Some("monthly".into()), monthly: Some(1.8),
+        });
+    }
+
+    #[test]
+    fn missing_limit_stays_empty() {
+        let body = serde_json::json!({"data": {"limit": null, "usage_monthly": 0.4}});
+        let parsed = KeyLimit::from_response(&body);
+        assert_eq!(parsed.limit, None);
+        assert_eq!(parsed.remaining, None);
+        assert_eq!(parsed.monthly, Some(0.4));
+        assert_eq!(KeyLimit::from_response(&serde_json::json!({})), KeyLimit::default());
+    }
 }

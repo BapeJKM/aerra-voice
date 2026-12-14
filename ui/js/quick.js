@@ -5,7 +5,7 @@
 import { invoke, listen, isMock } from "./ipc.js";
 import { t, setLanguage, errorText } from "./i18n.js";
 import { labelHandles } from "./translator-window.js";
-import { iconButton } from "./dom.js";
+import { h, iconButton } from "./dom.js";
 import { picker } from "./picker.js";
 import { translationPicker, DEFAULT_TRANSLATE_MODEL, speechUrl, builtInVoice } from "./translate-models.js";
 
@@ -51,6 +51,63 @@ const clear = iconButton("x", "", () => {
 });
 input.after(clear);
 submit.addEventListener("click", translate);
+
+// Microphone: speak instead of typing. The text lands at the cursor in the field, never pasted.
+// The chip next to it picks the recognition: on this computer or OpenRouter (MAI Transcribe 2.5).
+const micBtn = iconButton("mic", "", toggleMic);
+micBtn.classList.add("quick-mic");
+const engineBtn = h("button.quick-engine", { type: "button", onclick: switchEngine });
+submit.before(engineBtn, micBtn);
+let dictating = false;
+
+function quickEngine() {
+  return settings?.translate?.quick_engine ?? settings?.engine ?? "local";
+}
+
+async function switchEngine() {
+  const next = quickEngine() === "local" ? "openrouter" : "local";
+  try { applySettings(await invoke("update_settings", { patch: { translate: { quick_engine: next } } })); }
+  catch (e) { showHintError(e); }
+}
+
+async function toggleMic() {
+  if (dictating) {
+    if (micBtn.dataset.state === "recording") invoke("stop_dictation").catch(showHintError);
+    return;
+  }
+  dictating = true;
+  setMic("recording");
+  try { await invoke("quick_dictation"); }
+  catch (e) { dictating = false; setMic(null); showHintError(e); }
+}
+
+function setMic(state) {
+  if (state) micBtn.dataset.state = state;
+  else delete micBtn.dataset.state;
+  micBtn.disabled = state === "transcribing";
+  label();
+}
+
+/** Put recognized text at the cursor, with a space between it and the words around it. */
+function insertDictation(text) {
+  const { selectionStart: start, selectionEnd: end, value } = input;
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  const lead = before && !/\s$/.test(before) ? " " : "";
+  const tail = after && !/^\s/.test(after) ? " " : "";
+  input.setRangeText(lead + text + tail, start, end, "end");
+  edited();
+  input.focus();
+}
+
+let hintTimer;
+function showHintError(e) {
+  const hint = document.getElementById("hint");
+  hint.classList.add("error");
+  hint.textContent = errorText(e);
+  clearTimeout(hintTimer);
+  hintTimer = setTimeout(() => { hint.classList.remove("error"); label(); }, 4000);
+}
 input.addEventListener("input", edited);
 let copyTimer;
 
@@ -207,7 +264,14 @@ function label() {
   input.setAttribute("aria-label", input.placeholder);
   clear.title = t("quick_clear");
   clear.setAttribute("aria-label", clear.title);
-  document.getElementById("hint").textContent = t("quick_hint");
+  const hint = document.getElementById("hint");
+  if (!hint.classList.contains("error")) hint.textContent = t("quick_hint");
+  const engine = quickEngine();
+  engineBtn.textContent = engine === "local" ? t("quick_engine_local") : "OpenRouter";
+  engineBtn.title = t("quick_engine_title", { v: engineBtn.textContent });
+  engineBtn.setAttribute("aria-label", engineBtn.title);
+  micBtn.title = t({ recording: "quick_mic_stop", transcribing: "quick_mic_busy" }[micBtn.dataset.state] ?? "quick_mic");
+  micBtn.setAttribute("aria-label", micBtn.title);
   for (const [b, key] of [[closeBtn, "bubble_close"], [copyBtn, "bubble_copy"], [swapBtn, "quick_swap"]]) {
     b.title = t(key);
     b.setAttribute("aria-label", t(key));
@@ -327,6 +391,11 @@ function resetWindow() {
   if (output.classList.contains("muted")) result.hidden = true;
   for (const control of [sourcePicker, targetPicker, modelPicker]) control?.close();
   stopAudio();
+  if (dictating) {
+    dictating = false;
+    setMic(null);
+    invoke("cancel_dictation").catch(() => {});
+  }
 }
 
 function close() {
@@ -369,6 +438,15 @@ async function start() {
     applySettings((await invoke("get_settings").catch(() => null)) ?? settings);
   });
   listen("quick_hidden", resetWindow);
+  // Speech that finishes after the window was reset belongs to nobody: drop it.
+  listen("quick_dictation", ({ text }) => { if (text && dictating) insertDictation(text); });
+  listen("state_changed", ({ state, error_key }) => {
+    if (!dictating) return;
+    if (state === "recording" || state === "transcribing") return setMic(state);
+    dictating = false;
+    setMic(null);
+    if (error_key) showHintError({ code: error_key });
+  });
   listen("settings_changed", ({ settings: s }) => applySettings(s));
   // A slow language service must not block typing or the pinned model choices.
   const list = invoke("list_translate_languages").catch(() => []);

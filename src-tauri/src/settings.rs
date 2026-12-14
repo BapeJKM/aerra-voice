@@ -138,6 +138,11 @@ impl Settings {
 /// A pre-translation profile owns its dictation shortcut. Only conflicting
 /// translation defaults start disabled, never replace a saved shortcut.
 fn preserve_dictation(defaults: &Settings, saved: &mut Value) {
+    // A file saved before the lock key existed keeps Up, the key of that time, so a saved
+    // dictation combo with Space never clashes with the newer Space default.
+    if let Some(hotkey) = saved.get_mut("hotkey").and_then(Value::as_object_mut) {
+        hotkey.entry("lock_key").or_insert_with(|| Value::String(legacy_lock_key()));
+    }
     if saved.get("translate").is_some() {
         return;
     }
@@ -209,10 +214,19 @@ pub struct Translate {
     pub speech_format: SpeechFormat,
     #[serde(default)]
     pub default_voice: Option<DefaultVoice>,
+    /// Speech recognition for the Translate window's microphone. None follows `engine`.
+    #[serde(default)]
+    pub quick_engine: Option<Engine>,
+}
+
+/// Windows translation shortcuts share Left Ctrl + Left Shift; macOS keeps Control + Option.
+fn translate_keys(windows: &[&str], other: &[&str]) -> Option<Vec<String>> {
+    let keys = if cfg!(windows) { windows } else { other };
+    Some(keys.iter().map(|s| (*s).to_owned()).collect())
 }
 
 fn default_quick_keys() -> Option<Vec<String>> {
-    Some(vec!["ctrl_l".into(), "alt_l".into(), "space".into()])
+    translate_keys(&["ctrl_l", "shift_l", "t"], &["ctrl_l", "alt_l", "space"])
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -224,7 +238,6 @@ pub struct DictateHotkey {
 
 impl Default for Translate {
     fn default() -> Self {
-        let keys = |k: &[&str]| Some(k.iter().map(|s| (*s).to_owned()).collect());
         Self {
             favorites: vec!["English (US)".into(), "Russian".into()],
             target: "English (US)".into(),
@@ -233,18 +246,19 @@ impl Default for Translate {
             // macOS dictates with Right Option already; the user picks another key there.
             dictate_hotkey: (!cfg!(target_os = "macos")).then(|| DictateHotkey {
                 mode: HotkeyMode::Ptt,
-                keys: vec!["alt_r".into()],
+                keys: vec!["ctrl_l".into(), "shift_l".into(), "v".into()],
             }),
             // Reading the selection is Windows-only for now.
-            text_keys: keys(&["ctrl_l", "alt_l", "t"]).filter(|_| cfg!(windows)),
-            show_keys: keys(&["ctrl_l", "alt_l", "y"]).filter(|_| cfg!(windows)),
-            next_keys: keys(&["ctrl_l", "alt_l", "l"]),
+            text_keys: translate_keys(&["ctrl_l", "shift_l", "q"], &[]).filter(|_| cfg!(windows)),
+            show_keys: translate_keys(&["ctrl_l", "shift_l", "w"], &[]).filter(|_| cfg!(windows)),
+            next_keys: translate_keys(&["ctrl_l", "shift_l", "e"], &["ctrl_l", "alt_l", "l"]),
             quick_keys: default_quick_keys(),
             model: None,
             speech_model: None,
             speech_voice: None,
             speech_format: SpeechFormat::Mp3,
             default_voice: None,
+            quick_engine: None,
         }
     }
 }
@@ -298,12 +312,17 @@ pub struct Gain {
 pub struct Hotkey {
     pub mode: HotkeyMode,
     pub keys: Vec<String>,
-    #[serde(default = "default_lock_key")]
+    /// Files saved before the lock key existed keep Up, the key of that time.
+    #[serde(default = "legacy_lock_key")]
     pub lock_key: String,
 }
 
-fn default_lock_key() -> String {
+fn legacy_lock_key() -> String {
     "up".into()
+}
+
+fn default_lock_key() -> String {
+    if cfg!(windows) { "space" } else { "up" }.into()
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -351,12 +370,11 @@ impl Default for Settings {
             },
             hotkey: Hotkey {
                 mode: HotkeyMode::Ptt,
-                keys: vec![if cfg!(target_os = "macos") {
-                    "alt_r"
+                keys: if cfg!(target_os = "macos") {
+                    vec!["alt_r".into()]
                 } else {
-                    "ctrl_r"
-                }
-                .into()],
+                    vec!["ctrl_l".into(), "win_l".into()]
+                },
                 lock_key: default_lock_key(),
             },
             basic_cleanup: true,
@@ -799,8 +817,8 @@ fn old_settings_file_gets_translate_defaults() {
     assert_eq!(s.translate.target, "English (US)");
     assert_eq!(s.translate.style, TranslateStyle::Chat);
     assert_eq!(s.translate.formality, Formality::Auto);
-    assert_eq!(s.translate.text_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".into(), "t".into()][..]));
-    assert_eq!(s.translate.show_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".into(), "y".into()][..]));
+    assert_eq!(s.translate.text_keys.as_deref(), Some(&["ctrl_l".to_owned(), "shift_l".into(), "q".into()][..]));
+    assert_eq!(s.translate.show_keys.as_deref(), Some(&["ctrl_l".to_owned(), "shift_l".into(), "w".into()][..]));
     assert!(s.is_valid());
 }
 
@@ -814,10 +832,12 @@ fn target_must_be_a_favorite() {
 #[test]
 fn old_dictation_wins_over_new_translation_defaults() {
     let defaults = Settings::default();
-    let mut saved = serde_json::json!({"hotkey":{"keys":["ctrl_l","alt_l","space"]}});
+    // An old dictation key on this platform's Translate window default.
+    let quick = defaults.translate.quick_keys.clone().unwrap();
+    let mut saved = serde_json::json!({"hotkey":{"keys":quick}});
     preserve_dictation(&defaults, &mut saved);
     let next = defaults.apply(saved).unwrap();
-    assert_eq!(next.hotkey.keys, ["ctrl_l","alt_l","space"]);
+    assert_eq!(next.hotkey.keys, quick);
     assert!(next.translate.quick_keys.is_none());
     assert_eq!(next.translate.next_keys, defaults.translate.next_keys);
 }
@@ -826,7 +846,7 @@ fn old_dictation_wins_over_new_translation_defaults() {
 #[test]
 fn quick_keys_default_and_conflicts() {
     let s = Settings::default();
-    assert_eq!(s.translate.quick_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".to_owned(), "space".to_owned()][..]));
+    assert_eq!(s.translate.quick_keys.as_deref(), Some(&["ctrl_l".to_owned(), "shift_l".to_owned(), "t".to_owned()][..]));
     // An old file without the field gets the default binding.
     let mut old = serde_json::to_value(&s).unwrap();
     old["translate"].as_object_mut().unwrap().remove("quick_keys");
@@ -835,13 +855,13 @@ fn quick_keys_default_and_conflicts() {
     // An old file whose own binding clashes with the new default keeps its bindings, quick off.
     let mut clash = serde_json::to_value(&s).unwrap();
     clash["translate"].as_object_mut().unwrap().remove("quick_keys");
-    clash["translate"]["next_keys"] = serde_json::json!(["ctrl_l", "alt_l", "space"]);
+    clash["translate"]["next_keys"] = serde_json::json!(["ctrl_l", "shift_l", "t"]);
     without_conflicting_quick_keys(&s, &mut clash);
     let kept = s.apply(clash).unwrap();
     assert_eq!(kept.translate.next_keys.as_deref().map(|k| k.len()), Some(3));
     assert!(kept.translate.quick_keys.is_none());
     // The same combo as another binding is refused; turning it off is fine.
-    assert!(s.apply(serde_json::json!({"translate":{"quick_keys":["ctrl_l","alt_l","t"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"quick_keys":["ctrl_l","shift_l","q"]}})).is_none());
     assert!(s.apply(serde_json::json!({"translate":{"quick_keys":null}})).is_some());
 }
 
@@ -873,11 +893,11 @@ fn favorites_at_least_one_and_unique() {
 fn bindings_distinct_and_not_subsets() {
     let s = Settings::default();
     // Same as the dictation hotkey.
-    assert!(s.apply(serde_json::json!({"translate":{"text_keys":["ctrl_r"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"text_keys":["ctrl_l","win_l"]}})).is_none());
     // A subset of another binding.
-    assert!(s.apply(serde_json::json!({"translate":{"next_keys":["ctrl_l","alt_l"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"next_keys":["ctrl_l","shift_l"]}})).is_none());
     // Dictation with translation must not contain the dictation key.
-    assert!(s.apply(serde_json::json!({"translate":{"dictate_hotkey":{"mode":"ptt","keys":["ctrl_r","shift_r"]}}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"dictate_hotkey":{"mode":"ptt","keys":["ctrl_l","win_l","v"]}}})).is_none());
     // Turning a binding off is valid.
     assert!(s.apply(serde_json::json!({"translate":{"show_keys":null,"dictate_hotkey":null}})).is_some());
     // Invalid key ids and too many keys.
