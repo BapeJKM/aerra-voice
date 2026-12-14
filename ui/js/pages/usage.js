@@ -1,13 +1,19 @@
 import { h, icon } from "../dom.js";
 import { t, getLanguage } from "../i18n.js";
 import { invoke } from "../ipc.js";
+import { actionOf } from "./list.js";
 
 const day = d => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) / 86400000;
 export function summarize(history, today) {
   let words=0, measured=0, ms=0, count=0, timed=0;
   const days = new Map();
+  // Dictation metrics count speech only; typed text sent to translation is counted separately.
+  const translations={count:0, words:0, by:{translate:0, show:0, quick:0, voice_translation:0}};
   for (const item of history) {
     if(item.paste_failed) continue;
+    const action=actionOf(item);
+    if(action!=="dictation"){translations.count++; translations.words+=item.words; translations.by[action]=(translations.by[action]||0)+1;}
+    if(action!=="dictation" && action!=="voice_translation") continue;
     const date=day(new Date(item.ts*1000));
     words+=item.words; count++;
     days.set(date,(days.get(date)||0)+item.words);
@@ -20,7 +26,7 @@ export function summarize(history, today) {
     last=key;
   }
   if(last<today-1) streak=0;
-  return {words, count, days, timed, longest, streak, speed:ms?Math.round(measured*60000/ms):null,
+  return {words, count, days, timed, longest, streak, translations, speed:ms?Math.round(measured*60000/ms):null,
     saved:ms?Math.round(Math.max(0,measured/40-ms/60000)):null};
 }
 
@@ -59,6 +65,11 @@ export function usagePage(app) {
         card("usage_speed",fmt(data.speed),t("usage_timed",{n:data.timed}),"usage"),
         card("usage_count",fmt(data.count),null,"history"),
         card("usage_streak",fmt(data.streak),t("usage_longest",{n:data.longest}),"calendar")),
+      h("h2.usage-section",null,t("usage_translation")),
+      h("div.metrics",null,
+        card("usage_translations",fmt(data.translations.count),
+          ["translate","show","quick","voice_translation"].map(a=>t("act_"+a)+" "+fmt(data.translations.by[a]||0)).join(" · "),"swap"),
+        card("usage_words_translated",fmt(data.translations.words),null,"swap")),
       h("section.activity",null,h("h2",null,t("usage_activity")),grid,
       h("div.legend",null,t("usage_less"),[0,1,2,3,4].map(level=>h("i",{"data-level":level})),t("usage_more"))),
       h("p.usage-hint",null,t("usage_hint")));

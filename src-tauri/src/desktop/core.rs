@@ -761,10 +761,16 @@ impl Core {
             Action::ShowTranslation => Some("hotkey_show_translation"),
             Action::NextLanguage => Some("hotkey_next_language"),
             Action::QuickTranslate => Some("hotkey_quick_translate"),
+            Action::Press | Action::Toggle => Some("hotkey_dictation"),
+            Action::Release => Some("hotkey_dictation_release"),
             _ => None,
         };
         if let Some(code) = fired {
             self.log(code, None);
+            // Hotkeys pressed while Aerra Voice itself is in front: logged to trace them there.
+            if own_window_in_front() {
+                self.log("hotkey_in_own_window", None);
+            }
         }
         match action {
             Action::Start => self.start_with(Action::Start, false),
@@ -942,6 +948,7 @@ impl Core {
             result.detected.clone(),
             style,
             Engine::Openrouter,
+            if mode == Mode::Show { "show" } else { "translate" },
         );
         match selection::output_decision(mode, from_field, &target, same_window) {
             Output::Replace => {
@@ -1008,6 +1015,7 @@ impl Core {
             result.detected.clone(),
             style,
             Engine::Openrouter,
+            "quick",
         );
         self.publish_history(item);
         Ok(json!({"translation": result.text, "detected": result.detected.or(detected), "target": language}))
@@ -1106,6 +1114,7 @@ impl Core {
     ) -> Result<(), &'static str> {
         let mut session = lock(&self.session);
         if self.paused() {
+            self.log("dictation_paused", None);
             return Ok(());
         }
         if session.resume_tail(action) {
@@ -1116,6 +1125,7 @@ impl Core {
             return Ok(());
         }
         if !session.admits_recording() {
+            self.log("dictation_not_admitted", None);
             if session.state == State::Transcribing
                 || (session.state == State::Recording && session.recording.is_none())
             {
@@ -1129,13 +1139,13 @@ impl Core {
             (store.get().clone(), store.dictionary_variants().clone())
         };
         if let Some(engine) = quick {
-            // Raw text for the translator: no typing, no AI rewrite.
+            // Text for the field, not typed into another app. AI cleanup follows the settings,
+            // so the words the translator gets are as clean as a normal dictation.
             settings.engine = engine;
             if engine == Engine::Openrouter {
                 settings.cloud_model = QUICK_CLOUD_MODEL.into();
             }
             settings.output_mode = OutputMode::Paste;
-            settings.ai_cleanup.enabled = false;
             settings.keep_in_clipboard = false;
         }
         self.ready(&settings)?;
@@ -1182,6 +1192,7 @@ impl Core {
             to_quick: quick.is_some(),
         });
         session.pending_stop = None;
+        self.log("recording_started", None);
         self.transition(&mut session, State::Recording, None, None);
         if sounds {
             shell::sound(true);
@@ -1242,6 +1253,9 @@ impl Core {
                 Arc::clone(&lock(&self.cancellation)),
             )
         };
+        // However the Translate window's dictation ends (text, silence, error), give it the focus
+        // back: the recording indicator took it, and the user continues typing there.
+        let _refocus = recording.to_quick.then(|| RefocusQuick(self.app.clone()));
         if audio.len() >= audio::MAX_RECORDING_SAMPLES && !cancelled.load(Ordering::Acquire) {
             self.notify("info", "recording_limit");
         }
@@ -1386,6 +1400,7 @@ impl Core {
                     if code != "cancelled" && !source.trim().is_empty() {
                         let mut item = Item::new(source, settings.engine);
                         item.paste_failed = true;
+                        item.action = Some("voice_translation".into());
                         self.publish_history(item);
                     }
                     (String::new(), started.elapsed(), Some(code))
@@ -1450,6 +1465,7 @@ impl Core {
                         result.detected,
                         style,
                         settings.engine,
+                        "voice_translation",
                     );
                     item.audio_ms = (audio_ms > 0).then_some(audio_ms);
                     self.log("dictation_pasted", Some(millis(stopped.elapsed())));
@@ -1513,17 +1529,29 @@ impl Core {
                             editor
                         }
                     };
-                    editor
-                        .edit(
-                            &self.models,
-                            id,
-                            input,
-                            settings,
-                            cancelled,
-                            continuation,
-                            |on| self.model_loading(cancelled, "editor", on),
-                        )
-                        .ok()
+                    let result = editor.edit(
+                        &self.models,
+                        id,
+                        input,
+                        settings,
+                        cancelled,
+                        continuation,
+                        |on| self.model_loading(cancelled, "editor", on),
+                    );
+                    // The exact reason goes to the log: a recovered first failure, a final one.
+                    if let Some(code) = editor.take_failure() {
+                        self.log(code, None);
+                        self.log("local_edit_retried", None);
+                    }
+                    match result {
+                        Ok(text) => Some(text),
+                        Err(code) => {
+                            if code != "cancelled" {
+                                self.log(code, None);
+                            }
+                            None
+                        }
+                    }
                 }
                 None => {
                     postprocess::remote_cleanup(input, settings, cancelled, continuation, before)
@@ -1729,6 +1757,33 @@ impl Core {
 
     fn log(&self, code: &'static str, duration: Option<u64>) {
         let _ = lock(&self.log).write(code, duration);
+    }
+}
+
+struct RefocusQuick(AppHandle);
+
+impl Drop for RefocusQuick {
+    fn drop(&mut self) {
+        // Only take the focus back from our own indicator, never from an app the user moved to.
+        if own_window_in_front() {
+            shell::refocus_quick(&self.0);
+        }
+    }
+}
+
+/// True when the foreground window belongs to this process (the main, quick or other window).
+fn own_window_in_front() -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let Some(window) = inject::foreground() else { return false };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window as _, &mut pid) };
+        pid == std::process::id()
+    }
+    #[cfg(not(windows))]
+    {
+        false
     }
 }
 

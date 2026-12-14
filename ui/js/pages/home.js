@@ -1,9 +1,11 @@
-// Home: how to dictate, readiness, word stats, recent dictations.
+// Home: how to dictate, readiness, spoken-word stats, recent activity with a filter by action.
 
 import { invoke, keyLabel } from "../ipc.js";
 import { t, getLanguage, modelName } from "../i18n.js";
-import { h, icon, keyHint } from "../dom.js";
-import { dictationList } from "./list.js";
+import { h, icon, keyHint, segmented } from "../dom.js";
+import { dictationList, FILTERS } from "./list.js";
+
+const FILTER_KEY = "av.recent.filter";
 
 export function homePage(app) {
   const hero = h("section.box.hero");
@@ -76,12 +78,16 @@ export function homePage(app) {
       stat(st.words_total, t("stat_total")));
   }
 
+  let filter = localStorage.getItem(FILTER_KEY) in FILTERS ? localStorage.getItem(FILTER_KEY) : "all";
   async function renderRecent() {
-    const items = await invoke("get_history", { limit: 5 });
+    const all = await invoke("get_history", { limit: 500 });
+    const items = all.filter(FILTERS[filter]).slice(0, 5);
     recentList.replaceChildren(items.length
       ? dictationList(app, items, { onDelete: refresh })
-      : h("p.empty", null, t("recent_empty")));
+      : h("p.empty", null, t(all.length ? "filter_empty" : "recent_empty")));
   }
+  const tabs = segmented(Object.keys(FILTERS).map((value) => ({ value, label: t("filter_" + value) })), filter,
+    (value) => { filter = value; localStorage.setItem(FILTER_KEY, value); renderRecent(); }, t("filter_label"));
 
   function refresh() { renderStats(); renderRecent(); }
 
@@ -109,6 +115,7 @@ export function homePage(app) {
       h("div.box-head", null,
         h("h2", null, t("recent_title")),
         h("button.link-btn", { type: "button", onclick: () => app.go("history") }, t("recent_all"))),
+      h("div.filter-row", null, tabs),
       recentList));
 
   return { el, dispose: off };

@@ -7,7 +7,7 @@
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26">Release notes</a>
+  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -16,14 +16,14 @@ The same app translates. Select a message you received and read it in your langu
 
 Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
 
-## Download 0.1.26
+## Download 0.1.27
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.26/AerraVoiceSetup-0.1.26.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.26/AerraVoice-0.1.26-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.27/AerraVoiceSetup-0.1.27.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.27/AerraVoice-0.1.27-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27) list file checksums.
 
 ## What you get in one app
 
@@ -55,8 +55,8 @@ Every shortcut has its own **Change** button on the **Hotkeys** page. If a combi
 - **Offline recognition.** Download a local speech model once and dictate without an internet connection. If your computer has a graphics card, local models use it. You can also choose a cloud model through OpenRouter.
 - **AI cleanup.** A local or cloud model removes filler words and fixes punctuation. Edit the instructions to control how it treats your words.
 - **Dictionary and snippets.** Add names and terms you use often so they are spelled right. Save a full sign-off as a snippet and say "my signature" to insert it.
-- **History.** Search everything you dictated and copy it again if a text didn't land where you wanted.
-- **Usage.** See words dictated, time saved compared with typing at 40 words per minute, your speaking speed and daily streaks.
+- **History.** Search everything you dictated and translated, filter by action (dictation, translation, voice translation) and copy a text again if it didn't land where you wanted.
+- **Usage.** See words dictated, time saved compared with typing at 40 words per minute, your speaking speed, daily streaks, and how many translations you made with each feature.
 
 ## Translate in any app
 
@@ -133,7 +133,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Source ZIPs for each platform are attached to the [0.1.26 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.26).
+Source ZIPs for each platform are attached to the [0.1.27 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 

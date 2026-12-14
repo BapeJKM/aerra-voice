@@ -761,7 +761,8 @@ function renderAbout(app, box) {
       app.newVersion = r.available ? r.version : null;
       aboutResult = { text: t("up_to_date"), bad: false };
     } catch (e) {
-      aboutResult = { text: errorText(e), bad: true };
+      // A build without update signing is not an error the user can fix: say it plainly.
+      aboutResult = { text: errorText(e), bad: e?.code !== "update_unavailable" };
     }
     app.emit("update");
   } }, t("check_update"));

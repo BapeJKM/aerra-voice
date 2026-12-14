@@ -1,8 +1,23 @@
-// Dictation rows shared by Home and History: text, time, word count, copy and delete.
+// History rows shared by Home and History: text, time, what made it, copy and delete.
 
 import { invoke } from "../ipc.js";
 import { t, tn, getLanguage } from "../i18n.js";
 import { h, iconButton, icon } from "../dom.js";
+
+/** Filter tabs for Home and History: everything, or one kind of action. */
+export const FILTERS = {
+  all: () => true,
+  dictation: (item) => actionOf(item) === "dictation",
+  translation: (item) => ["translate", "show", "quick"].includes(actionOf(item)),
+  voice_translation: (item) => actionOf(item) === "voice_translation",
+};
+
+/** The action that made an entry; the backend fills it, older mock data may not have it. */
+export function actionOf(item) {
+  if (item.action) return item.action;
+  if (item.kind === "translation") return item.audio_ms ? "voice_translation" : "translate";
+  return "dictation";
+}
 
 export function dictationList(app, items, { onDelete, withTime = true } = {}) {
   return h("ul.list", null, items.map((item) => row(app, item, onDelete, withTime)));
@@ -30,11 +45,12 @@ function row(app, item, onDelete, withTime) {
   const direction = translated
     ? [item.detected, item.target].filter(Boolean).join(" → ") + (item.style ? " · " + t("tone_" + item.style) : "")
     : "";
+  const action = actionOf(item);
 
   return h("li.item" + (translated ? ".translated" : ""), null,
     h("p.item-text", null, item.text),
     translated ? h("p.item-source", null, item.source_text) : null,
-    h("span.item-meta", null, [when, direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ")),
+    h("span.item-meta", null, [when, t("act_" + action), direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ")),
     h("div.item-actions", null,
       copyBtn,
       copySource,

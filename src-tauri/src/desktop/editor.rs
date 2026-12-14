@@ -21,6 +21,15 @@ use std::{
 #[cfg(windows)]
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 const FAILED: &str = "local_edit_failed";
+// Specific failure codes for the log; the user always sees local_edit_failed.
+const SPAWN: &str = "editor_spawn_failed";
+const EXITED_ON_START: &str = "editor_exited_on_start";
+const START_TIMEOUT: &str = "editor_start_timeout";
+const EXITED: &str = "editor_exited";
+const NO_LISTENER: &str = "editor_no_listener";
+const HTTP: &str = "editor_http_failed";
+const UNFINISHED: &str = "editor_unfinished";
+const EMPTY: &str = "editor_empty_reply";
 type Result<T> = std::result::Result<T, &'static str>;
 
 struct Server {
@@ -243,7 +252,7 @@ impl Server {
         if id.starts_with("edit-ow-") {
             command.args(["--spec-type", "ngram-cache", "--spec-draft-n-max", "32"]);
         }
-        let child = command.spawn().map_err(|_| FAILED)?;
+        let child = command.spawn().map_err(|_| SPAWN)?;
         #[cfg(windows)]
         let Some(job) = job_for(&child) else {
             let mut child = child;
@@ -267,7 +276,7 @@ impl Server {
         while server.used.elapsed() < Duration::from_secs(60) {
             active(cancelled)?;
             if server.child.try_wait().map_err(|_| FAILED)?.is_some() {
-                return Err(FAILED);
+                return Err(EXITED_ON_START);
             }
             if !owns_listener(server.child.id(), port) {
                 thread::sleep(Duration::from_millis(80));
@@ -293,7 +302,7 @@ impl Server {
             }
             thread::sleep(Duration::from_millis(80));
         }
-        Err(FAILED)
+        Err(START_TIMEOUT)
     }
 
     fn edit(
@@ -307,10 +316,10 @@ impl Server {
         for part in chunks(text) {
             active(cancelled)?;
             if self.child.try_wait().map_err(|_| FAILED)?.is_some() {
-                return Err(FAILED);
+                return Err(EXITED);
             }
             if !owns_listener(self.child.id(), self.port) {
-                return Err(FAILED);
+                return Err(NO_LISTENER);
             }
             let body = json!({"messages":postprocess::messages(part,settings,self.id.starts_with("edit-ow-"),continuation && output.is_empty()),
                 "temperature":0.0,"max_tokens":1600,"cache_prompt":true,"chat_template_kwargs":{"enable_thinking":false}});
@@ -326,20 +335,20 @@ impl Server {
                         .send()
                         .await
                         .and_then(reqwest::Response::error_for_status)
-                        .map_err(|_| FAILED)?
+                        .map_err(|_| HTTP)?
                         .json()
                         .await
-                        .map_err(|_| FAILED)
+                        .map_err(|_| HTTP)
                 },
                 || active(cancelled),
             )?;
             let choice = &response["choices"][0];
             if choice["finish_reason"] != "stop" {
-                return Err(FAILED);
+                return Err(UNFINISHED);
             }
             let clean = choice["message"]["content"].as_str().ok_or(FAILED)?.trim();
             if clean.is_empty() && part.split_whitespace().count() > 4 {
-                return Err(FAILED);
+                return Err(EMPTY);
             }
             if !clean.is_empty() {
                 output.push(clean.to_string())
@@ -370,7 +379,7 @@ fn chunks(mut text: &str) -> Vec<&str> {
 }
 
 #[derive(Default)]
-pub(super) struct Editor(Option<Server>);
+pub(super) struct Editor(Option<Server>, Option<&'static str>);
 
 impl Editor {
     pub fn edit(
@@ -383,11 +392,32 @@ impl Editor {
         continuation: bool,
         loading: impl FnMut(bool),
     ) -> Result<String> {
-        self.prepare(store, id, s, c, loading)?;
+        let mut loading = loading;
+        self.prepare(store, id, s, c, &mut loading)?;
         let mut server = self.0.take().ok_or(FAILED)?;
-        let result = server.edit(text, s, c, continuation)?;
-        self.0 = Some(server);
-        Ok(result)
+        match server.edit(text, s, c, continuation) {
+            Ok(result) => {
+                self.0 = Some(server);
+                Ok(result)
+            }
+            Err("cancelled") => Err("cancelled"),
+            Err(code) => {
+                // A server that just failed (a first request after loading, a child that died
+                // while idle) is replaced once, so the dictation still gets its edit.
+                self.1 = Some(code);
+                drop(server);
+                self.prepare(store, id, s, c, &mut loading)?;
+                let mut server = self.0.take().ok_or(FAILED)?;
+                let result = server.edit(text, s, c, continuation)?;
+                self.0 = Some(server);
+                Ok(result)
+            }
+        }
+    }
+
+    /// The failure a retry recovered from, for the log; cleared when read.
+    pub fn take_failure(&mut self) -> Option<&'static str> {
+        self.1.take()
     }
     pub fn prepare(
         &mut self,

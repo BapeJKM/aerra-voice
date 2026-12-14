@@ -139,7 +139,12 @@ const mock = (() => {
     text,
     words: text.split(/\s+/).length,
     engine: i % 3 === 1 ? "openrouter" : "local",
-  }));
+  })).concat([
+    { id: "t1", ts: now - 0.3 * 3600, text: "Could we move the call to Thursday at 3:30?", words: 9, engine: "openrouter", kind: "translation",
+      action: "translate", source_text: "Можем перенести созвон на четверг на 15:30?", detected: "Russian", target: "English (US)", style: "chat" },
+    { id: "t2", ts: now - 1.1 * 3600, text: "I will send the invoice tonight.", words: 6, engine: "local", kind: "translation", audio_ms: 2400,
+      action: "voice_translation", source_text: "Я сегодня вечером отправлю счёт.", detected: "Russian", target: "English (US)", style: "chat" },
+  ]).sort((a, b) => b.ts - a.ts);
 
   const models = [
     {id:"ribbon-1",recommended:true,size_bytes:508471871,installed:false},

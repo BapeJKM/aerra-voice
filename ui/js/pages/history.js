@@ -1,9 +1,9 @@
-// History: search, grouped by day, copy, delete, clear all with an inline confirm.
+// History: filter by action, search, grouped by day, copy, delete, clear all with an inline confirm.
 
 import { invoke } from "../ipc.js";
 import { t, getLanguage } from "../i18n.js";
-import { h, icon } from "../dom.js";
-import { dictationList, dayLabel } from "./list.js";
+import { h, icon, segmented } from "../dom.js";
+import { dictationList, dayLabel, FILTERS } from "./list.js";
 
 export function historyPage(app) {
   let groups = [];
@@ -12,6 +12,9 @@ export function historyPage(app) {
   const body = h("div");
   const search = h("input.input", { type: "search", placeholder: t("history_search"), "aria-label": t("history_search"), oninput: filter });
   const actions = h("div.confirm");
+  let kind = "all";
+  const tabs = segmented(Object.keys(FILTERS).map((value) => ({ value, label: t("filter_" + value) })), kind,
+    (value) => { kind = value; filter(); }, t("filter_label"));
 
   async function load() {
     const request = ++revision;
@@ -27,7 +30,7 @@ export function historyPage(app) {
     groups = Array.from(byDay, ([label, entries]) => {
       const list = dictationList(app, entries, { onDelete: load, withTime: "time" });
       const el = h("div", null, h("h3.day", null, label), list);
-      const rows = entries.map((item, i) => ({ node: list.children[i], text: (item.text + " " + (item.source_text || "")).toLowerCase() }));
+      const rows = entries.map((item, i) => ({ node: list.children[i], item, text: (item.text + " " + (item.source_text || "")).toLowerCase() }));
       return { el, rows };
     });
     empty.textContent = t(items.length ? "history_no_results" : "history_empty");
@@ -40,8 +43,8 @@ export function historyPage(app) {
     let any = false;
     for (const { el, rows } of groups) {
       let visible = false;
-      for (const { node, text } of rows) {
-        const match = text.includes(query);
+      for (const { node, item, text } of rows) {
+        const match = text.includes(query) && FILTERS[kind](item);
         if (node.hidden === match) node.hidden = !match;
         visible ||= match;
       }
@@ -73,6 +76,7 @@ export function historyPage(app) {
     h("div.page-head", null,
       h("h1", null, t("history_title")),
       h("div.search", null, icon("search"), search)),
+    h("div.filter-row", null, tabs),
     h("section.box", null, body),
     actions);
 

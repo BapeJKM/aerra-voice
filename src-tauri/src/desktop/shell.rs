@@ -469,6 +469,18 @@ pub fn show_quick(app: &AppHandle) {
     });
 }
 
+/// Give the Translate window its focus back after its microphone dictation, if it is open.
+pub fn refocus_quick(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        if let Some(quick) = app.get_webview_window("quick") {
+            if quick.is_visible().unwrap_or(false) {
+                let _ = quick.set_focus();
+            }
+        }
+    });
+}
+
 pub fn hide_quick(app: &AppHandle) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {

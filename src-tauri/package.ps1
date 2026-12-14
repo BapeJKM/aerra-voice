@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory)] [string] $TargetDirectory,
-    [switch] $SignedUpdates
+    [switch] $SignedUpdates,
+    # Builds sign updates whenever the signing key is on this computer; this opts out.
+    [switch] $Unsigned
 )
 
 $ErrorActionPreference = 'Stop'
@@ -10,6 +12,10 @@ $release = Join-Path $env:CARGO_TARGET_DIR 'release'
 $signingNames = 'TAURI_SIGNING_PRIVATE_KEY', 'TAURI_SIGNING_PRIVATE_KEY_PASSWORD'
 $signing = @{}
 $updater = Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'updater.json') | ConvertFrom-Json
+if (!$Unsigned -and !$SignedUpdates -and ($env:TAURI_SIGNING_PRIVATE_KEY -or (Test-Path -LiteralPath (Join-Path $HOME '.tauri/aerra-voice-updater.key')))) {
+    # An unsigned build cannot check for updates; never ship one by accident.
+    $SignedUpdates = [switch]::Present
+}
 $version = (Get-Content -Raw -LiteralPath (Join-Path $PSScriptRoot 'tauri.conf.json') | ConvertFrom-Json).version
 if ($SignedUpdates) {
     # Endpoint and public key are committed in updater.json; the private key stays outside the repo.

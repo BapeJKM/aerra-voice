@@ -17,7 +17,7 @@ body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%
   height: var(--h);
   padding: 0 6px;
   border-radius: 999px;
-  background: rgba(6, 22, 36, 0.92);
+  background: rgba(10, 17, 29, 0.94);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
   color: #ecf4fa;
   transition: width 0.28s cubic-bezier(0.3, 1.3, 0.5, 1), height 0.28s cubic-bezier(0.3, 1.3, 0.5, 1), opacity 0.2s, background-color 0.2s;
@@ -25,7 +25,9 @@ body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%
 
 .pill[data-state="recording"] { --w: 212px; gap: 5px; transition: opacity 0.2s, background-color 0.2s; }
 .pill[data-state="hidden"] { opacity: 0; --w: 48px; --h: 6px; }
-.pill[data-state="idle"] { --w: 48px; --h: 6px; padding: 0; background: rgba(6, 22, 36, 0.55); }
+/* Always-on indicator at rest: a thin line that is barely there, in the app's dark tone with a
+   faint accent edge. */
+.pill[data-state="idle"] { --w: 44px; --h: 5px; padding: 0; background: rgba(10, 17, 29, 0.5); box-shadow: inset 0 0 0 1px rgba(96, 200, 214, 0.2); }
 .pill[data-state="transcribing"] { --w: 76px; padding: 0 14px; }
 /* Toggle mode has no Lock: keep its slot so the waveform stays centred between the edges. */
 .pill:not([data-mode="ptt"]) .lock { visibility: hidden; }
@@ -111,7 +113,7 @@ body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%
 .err-text:empty { display: none; }
 .err-text { min-width: 0; overflow: hidden; color: #fde2e2; font-size: 12.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
 /* "Select text first" and "already in this language": a hint, not a failure. */
-.pill[data-state="error"][data-info] { background: rgba(6, 22, 36, 0.92); }
+.pill[data-state="error"][data-info] { background: rgba(10, 17, 29, 0.94); }
 .pill[data-info] .err { color: #fbbf24; }
 .pill[data-info] .err-text { color: #ecf4fa; }
 

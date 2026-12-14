@@ -32,7 +32,14 @@ pub struct Item {
     pub detected: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
+    /// What made the entry: dictation, voice_translation, translate, show or quick.
+    /// Entries saved before this field get one from `kind` and `audio_ms` when loaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
 }
+
+/// Actions that come from speaking, the ones Home's word counts are about.
+pub const SPOKEN: [&str; 2] = ["dictation", "voice_translation"];
 
 impl Item {
     pub fn new(text: String, engine: Engine) -> Self {
@@ -52,7 +59,22 @@ impl Item {
             target: None,
             detected: None,
             style: None,
+            action: Some("dictation".into()),
         }
+    }
+
+    /// The stored action, or the one an older entry implies.
+    pub fn action(&self) -> &str {
+        match (self.action.as_deref(), self.kind.as_deref()) {
+            (Some(action), _) => action,
+            (None, Some("translation")) if self.audio_ms.is_some() => "voice_translation",
+            (None, Some("translation")) => "translate",
+            _ => "dictation",
+        }
+    }
+
+    pub fn is_spoken(&self) -> bool {
+        SPOKEN.contains(&self.action())
     }
 
     pub fn translation(
@@ -62,8 +84,10 @@ impl Item {
         detected: Option<String>,
         style: String,
         engine: Engine,
+        action: &str,
     ) -> Self {
         Self {
+            action: Some(action.into()),
             kind: Some("translation".into()),
             source_text: Some(source_text),
             target: Some(target),
@@ -118,6 +142,10 @@ impl History {
             }
             Err(error) => return Err(error),
         };
+        let mut items: Vec<Item> = items;
+        for item in &mut items {
+            item.action = Some(item.action().to_owned());
+        }
         let mut history = Self {
             path,
             items,
@@ -187,7 +215,8 @@ impl History {
         };
         let week = (now - Duration::days(7)).timestamp() as f64;
         let mut stats = Stats::default();
-        for item in self.items.iter().filter(|item| !item.paste_failed) {
+        // Home counts what was spoken; typed text sent to translation is not dictation.
+        for item in self.items.iter().filter(|item| !item.paste_failed && item.is_spoken()) {
             stats.dictations_total += 1;
             stats.words_total += item.words;
             if item.ts >= week {
@@ -236,6 +265,27 @@ fn import_legacy(data: &str) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn old_entries_get_an_action_and_only_speech_counts_as_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64();
+        let lines = [
+            format!(r#"{{"id":"a","text":"one two","engine":"local","ts":{now},"words":2}}"#),
+            format!(r#"{{"id":"b","text":"three","engine":"openrouter","ts":{now},"words":1,"kind":"translation","audio_ms":900}}"#),
+            format!(r#"{{"id":"c","text":"typed text here","engine":"openrouter","ts":{now},"words":3,"kind":"translation"}}"#),
+        ];
+        fs::write(root.join("history.jsonl"), lines.join("\n")).unwrap();
+        let history = History::open(root, root).unwrap();
+        let actions: Vec<_> = history.recent(3).iter().map(|i| i.action.clone().unwrap()).collect();
+        assert_eq!(actions, ["translate", "voice_translation", "dictation"]);
+        let stats = history.stats();
+        assert_eq!((stats.dictations_total, stats.words_total, stats.words_today), (2, 3, 3));
+        let quick = Item::translation("x".into(), "y".into(), "German".into(), None, "chat".into(), Engine::Openrouter, "quick");
+        assert_eq!(quick.action(), "quick");
+        assert!(!quick.is_spoken());
+    }
 
     #[test]
     fn failed_pastes_are_recoverable_but_never_counted() {
@@ -333,6 +383,7 @@ mod translation_tests {
             Some("Russian".into()),
             "chat".into(),
             Engine::Openrouter,
+            "translate",
         );
         let json = serde_json::to_string(&item).unwrap();
         assert!(json.contains(r#""kind":"translation""#));

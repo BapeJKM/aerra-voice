@@ -413,9 +413,10 @@ document.addEventListener("keydown", (e) => {
   // Esc inside an open picker closes the picker only.
   if (e.key === "Escape" && !document.querySelector(".picker-panel:not([hidden])")) close();
 });
-// A click into another app closes the window, like a launcher.
+// A click into another app closes the window, like a launcher. Not while its microphone records:
+// the recording indicator appearing takes the focus for a moment, and closing would cancel.
 window.addEventListener("blur", () => {
-  if (!isMock) close();
+  if (!isMock && !dictating) close();
 });
 
 function applySettings(s) {
