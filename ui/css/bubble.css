@@ -1,0 +1,76 @@
+html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
+body { display: flex; flex-direction: column; padding: 6px; box-sizing: border-box; font-family: "Geist", system-ui, sans-serif; }
+body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%) 0 0 / 16px 16px; min-height: 100vh; }
+
+.bubble {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 100%;
+  flex-shrink: 0;
+  padding: 10px 10px 10px 14px;
+}
+.bubble.manual { height: 100%; }
+.bubble.manual .translation { flex: 1; }
+.translation {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+  /* Long text scrolls; the window grows to 420 px and the corner grip makes it bigger. */
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--hover) transparent;
+}
+
+.bubble-head { display: flex; align-items: center; gap: 6px; margin: -4px -4px -4px 0; cursor: grab; }
+.bubble-head .bubble-btn.icon { width: 24px; height: 24px; border-color: transparent; background: transparent; color: var(--muted); }
+.bubble-head .bubble-btn.icon:hover { background: var(--hover); color: var(--text); }
+.bubble-foot { display: flex; align-items: center; gap: 4px; padding-right: 10px; flex-wrap: wrap; }
+.bubble-foot #copy { margin-left: auto; }
+.langs { flex: 1; min-width: 0; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.bubble-btn {
+  height: 28px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: inherit;
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.bubble-btn:hover { background: var(--hover); }
+.bubble-btn.primary { border-color: transparent; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.bubble-btn.primary:hover { background: var(--accent); }
+.bubble-btn.icon { width: 28px; padding: 0; display: grid; place-items: center; }
+.bubble-btn.icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+.bubble-btn[hidden] { display: none; }
+
+.langs { cursor: grab; }
+.langs.error { color: var(--error); white-space: normal; }
+
+/* Read aloud: one button, speaker / pause / play / spinner by state. */
+.speak > * { display: none; }
+.speak[data-state="idle"] .i-speak,
+.speak[data-state="playing"] .i-pause,
+.speak[data-state="paused"] .i-play,
+.speak[data-state="loading"] .i-spin { display: block; }
+.speak[data-state="playing"], .speak[data-state="paused"] { border-color: var(--accent-soft); color: var(--accent); }
+.speak .i-play { fill: currentColor; stroke: none; }
+/* Speech options: speed and voice in the top row, auto-read next to the reading buttons. */
+.bubble-btn.chip { height: 24px; padding: 0 5px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.bubble-head .bubble-btn.chip { border-color: transparent; background: transparent; color: var(--muted); }
+.bubble-head .bubble-btn.chip:hover { background: var(--hover); color: var(--text); }
+.bubble-foot .chip.auto { height: 28px; }
+.chip.auto[aria-pressed="true"] { border-color: var(--accent-soft); background: var(--accent-soft); color: var(--accent); }
+#speak-stop svg { fill: currentColor; stroke: none; width: 12px; height: 12px; }
+.i-spin { width: 12px; height: 12px; border: 2px solid var(--muted); border-top-color: var(--accent); border-radius: 50%; animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .i-spin { animation-duration: 2.4s; } }

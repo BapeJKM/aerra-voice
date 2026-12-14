@@ -30,12 +30,19 @@ export function homePage(app) {
 
     longLabel.textContent = t(app.loading ? "loading_" + app.loading : "long_wait_text");
     hero.dataset.state = stateKey;
+    // Ready needs no badge: the instruction itself is the headline. Other states lead with a
+    // voice level (listening, transcribing, loading) or the alert icon, never a colored dot.
+    const ready = stateKey === "idle" && !app.loading;
+    const alert = stateKey === "error" || stateKey === "not_ready";
     hero.replaceChildren(...[
       h("div", null,
-        h("p.hero-title", null, h("span.dot", { "aria-hidden": "true" }), t(app.loading && !app.long ? "loading_" + app.loading : "state_" + stateKey)),
-        h("p.hero-text", null, keyHint(t(prompt), s.hotkey_label)),
+        ready
+          ? h("p.hero-title.cta", null, keyHint(t(prompt), s.hotkey_label))
+          : h("p.hero-title", null, alert ? icon("alert") : wave(),
+            t(app.loading && !app.long ? "loading_" + app.loading : "state_" + stateKey)),
+        ready ? null : h("p.hero-text", null, keyHint(t(prompt), s.hotkey_label)),
         h("p.hero-sub", null, hint, " ",
-          h("button.link-btn", { type: "button", onclick: () => app.go("settings/hotkey") }, t("home_change_key")))),
+          h("button.link-btn", { type: "button", onclick: () => app.go("hotkeys") }, t("home_change_key")))),
       h("div.hero-meta", null,
         h("span.meta-tag", null, icon(s.engine === "local" ? "chip" : "cloud"),
           h("span", null, t("engine_" + s.engine) + " · " + (s.engine === "local" ? modelName(cfg.local_model) : cfg.cloud_model.split("/").pop()))),
@@ -49,6 +56,10 @@ export function homePage(app) {
           t(s.not_ready_key === "model_missing" ? "fix_model" : "fix_key"))),
     ].filter(Boolean));
     tryArea.placeholder = t("try_placeholder", { key: s.hotkey_label });
+  }
+
+  function wave() {
+    return h("span.wave", { "aria-hidden": "true" }, h("i"), h("i"), h("i"), h("i"));
   }
 
   async function renderStats() {

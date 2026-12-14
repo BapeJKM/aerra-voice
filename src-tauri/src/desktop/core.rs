@@ -8,7 +8,9 @@ use crate::{
     inject,
     models::{self, ModelEvent, ModelStore},
     postprocess, secrets,
+    selection::{self, Mode, Next, Output},
     settings::{Engine, HotkeyMode, OutputMode, Settings, SettingsStore},
+    translate::{self, Target},
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -47,6 +49,7 @@ pub struct Status {
     engine_ready: bool,
     not_ready_key: Option<&'static str>,
     hotkey_label: String,
+    translate_label: String,
     gpu: Gpu,
     hardware: super::hardware::Hardware,
     version: &'static str,
@@ -71,6 +74,59 @@ pub struct Core {
     cancellation: Mutex<Arc<AtomicBool>>,
     clipboard_owner: AtomicUsize,
     log: Mutex<Log>,
+    bubble: Mutex<Option<Bubble>>,
+}
+
+/// Collapses a Ctrl+A selection when a translate run ends without replacing it.
+struct Collapse {
+    armed: bool,
+    window: usize,
+}
+
+impl Drop for Collapse {
+    fn drop(&mut self) {
+        if self.armed && inject::foreground() == Some(self.window) {
+            inject::collapse_selection();
+        }
+    }
+}
+
+/// The translation the popup shows, and the window "Replace" pastes into.
+struct Bubble {
+    id: String,
+    text: String,
+    /// Where Replace pastes.
+    window: usize,
+    /// The foreground window when the popup opened; leaving it closes the popup.
+    watch: Option<usize>,
+}
+
+impl Core {
+    /// Hide the popup when the user moves to another app (it never takes focus itself).
+    fn check_bubble_focus(&self) {
+        let gone = lock(&self.bubble)
+            .as_ref()
+            .is_some_and(|b| inject::foreground() != b.watch);
+        if gone {
+            self.close_bubble();
+        }
+    }
+
+    /// Ctrl+Alt+L: the next favorite becomes the target; the pill flashes the new label.
+    pub fn next_language(&self) -> Result<(), &'static str> {
+        let patch = translate::next_language_patch(&self.settings().translate);
+        self.update(patch).map_err(|e| e.code)?;
+        if lock(&self.session).state == State::Idle {
+            shell::flash_pill(&self.app);
+        }
+        Ok(())
+    }
+
+    pub fn close_bubble(&self) {
+        if lock(&self.bubble).take().is_some() {
+            shell::hide_bubble(&self.app);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -84,6 +140,10 @@ struct Session {
     live_target: Option<usize>,
     stop_id: u64,
     pending_stop: Option<PendingStop>,
+    /// A text translation (not a dictation) is running: the pill shows its own animation.
+    translating: bool,
+    /// How long the current error stays on the pill.
+    error_hold_ms: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -210,6 +270,8 @@ struct Recording {
     settings: Settings,
     variants: BTreeMap<String, Vec<String>>,
     live: Option<LiveTyping>,
+    /// Dictation with translation: translate before pasting.
+    translate: bool,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -227,15 +289,53 @@ impl From<&'static str> for IpcError {
     }
 }
 
+/// How long a dictation error stays on the pill.
+const ERROR_MS: u64 = 1800;
+/// Translation errors carry a sentence the user has to read.
+const TRANSLATE_ERROR_MS: u64 = 3500;
+
 fn translated(code: &'static str) -> &'static str {
     match code {
-        "request_rejected" | "cloud_edit_failed" | "local_edit_failed" | "copied"
-        | "invalid_setting" | "unknown_model" | "model_in_use" | "invalid_key" | "key_ok"
-        | "key_missing" | "model_missing" | "download_failed" | "checksum_mismatch"
-        | "no_microphone" | "network_error" | "cancelled" | "device_cpu" | "not_recording"
-        | "audio_too_large" | "rate_limited" | "settings_recovered" | "history_io"
-        | "catalog_partial" | "update_unavailable" | "update_busy" | "finish_dictation"
-        | "paste_recovered" | "dictation_busy" | "recording_limit" | "mic_fallback" => code,
+        "request_rejected"
+        | "cloud_edit_failed"
+        | "local_edit_failed"
+        | "copied"
+        | "invalid_setting"
+        | "unknown_model"
+        | "model_in_use"
+        | "invalid_key"
+        | "key_ok"
+        | "key_missing"
+        | "model_missing"
+        | "download_failed"
+        | "checksum_mismatch"
+        | "no_microphone"
+        | "network_error"
+        | "cancelled"
+        | "device_cpu"
+        | "not_recording"
+        | "audio_too_large"
+        | "rate_limited"
+        | "settings_recovered"
+        | "history_io"
+        | "catalog_partial"
+        | "update_unavailable"
+        | "update_busy"
+        | "finish_dictation"
+        | "paste_recovered"
+        | "dictation_busy"
+        | "recording_limit"
+        | "mic_fallback"
+        | "translate_too_long"
+        | "translate_same_language"
+        | "select_text_first"
+        | "key_rejected"
+        | "balance_empty"
+        | "speak_too_long"
+        | "focus_lost"
+        | "clipboard_unavailable"
+        | "release_keys"
+        | "clipboard_unsupported_format" => code,
         _ => "state_error",
     }
 }
@@ -273,6 +373,8 @@ impl Core {
         );
         let (actions, receiver) = mpsc::channel();
         let hook = Hook::spawn(settings.get().hotkey.clone(), actions)?;
+        hook.configure_translate(&settings.get().translate)
+            .map_err(io::Error::other)?;
         let engines = EngineBank::new(root.clone());
         #[cfg(windows)]
         let engines = {
@@ -298,6 +400,7 @@ impl Core {
             warmup: Mutex::default(),
             cancellation: Mutex::new(Arc::new(AtomicBool::new(false))),
             clipboard_owner: AtomicUsize::new(0),
+            bubble: Mutex::new(None),
             log: Mutex::new(Log {
                 directory: root.join("logs"),
             }),
@@ -323,6 +426,7 @@ impl Core {
                 let Some(core) = weak.upgrade() else { return };
                 super::tray::observe(&mut foreground);
                 core.check_live_focus();
+                core.check_bubble_focus();
                 if core.audio.at_limit() {
                     core.stop(StopTrigger::Limit);
                 }
@@ -333,8 +437,8 @@ impl Core {
                 }
                 inject::restore_clipboard(false);
                 if last_reap.elapsed() >= Duration::from_secs(5) {
-                    core.engines.tick();
                     let settings = core.settings();
+                    core.engines.tick(&settings);
                     let ai = settings.ai_cleanup;
                     if let Ok(mut editor) = core.editor.try_lock() {
                         editor.reap(
@@ -474,6 +578,11 @@ impl Core {
                 return Err(error.into());
             }
         };
+        if old.translate != next.translate {
+            if self.hook.configure_translate(&next.translate).is_err() {
+                self.notify("error", "hotkey_unavailable");
+            }
+        }
         if old.microphone != next.microphone
             || old.preroll_ms != next.preroll_ms
             || old.gain != next.gain
@@ -493,6 +602,15 @@ impl Core {
             "settings_changed",
             json!({"settings": Self::pill_settings(next.clone())}),
         );
+        // The popup and the quick window show favorites, target and UI language too.
+        for window in ["bubble", "quick"] {
+            shell::private_event(
+                &self.app,
+                window,
+                "settings_changed",
+                json!({"settings": Self::pill_settings(next.clone())}),
+            );
+        }
         drop(store);
         if old.local_model != next.local_model {
             self.verify_selected_model();
@@ -586,6 +704,7 @@ impl Core {
             engine_ready: not_ready_key.is_none(),
             not_ready_key,
             hotkey_label: hotkey::label(&settings.hotkey),
+            translate_label: translate::short_label(&settings.translate),
             hardware: self.hardware.clone(),
             gpu: self.engines.gpu(&settings),
             version: env!("CARGO_PKG_VERSION"),
@@ -629,10 +748,23 @@ impl Core {
     }
 
     pub fn action(self: &Arc<Self>, action: Action) -> Result<(), &'static str> {
+        // Translate bindings come only from the keyboard hook: a line per firing shows a binding
+        // that went off without the user pressing it (a missed key-up keeps a modifier "held").
+        let fired = match action {
+            Action::TranslatePress | Action::TranslateToggle => Some("hotkey_translate_dictation"),
+            Action::TranslateText => Some("hotkey_translate_text"),
+            Action::ShowTranslation => Some("hotkey_show_translation"),
+            Action::NextLanguage => Some("hotkey_next_language"),
+            Action::QuickTranslate => Some("hotkey_quick_translate"),
+            _ => None,
+        };
+        if let Some(code) = fired {
+            self.log(code, None);
+        }
         match action {
-            Action::Start => self.start(Action::Start),
+            Action::Start => self.start_with(Action::Start, false),
             Action::Press if self.stop(StopTrigger::HotkeyPress) => Ok(()),
-            Action::Press => self.start(Action::Press),
+            Action::Press => self.start_with(Action::Press, false),
             Action::Lock { held } => {
                 let mut session = lock(&self.session);
                 match session.toggle_lock(held) {
@@ -658,12 +790,262 @@ impl Core {
                 Ok(())
             }
             Action::Cancel => {
+                self.close_bubble();
                 self.cancel();
                 Ok(())
             }
             Action::Toggle if self.stop(StopTrigger::Toggle) => Ok(()),
-            Action::Toggle => self.start(Action::Toggle),
+            Action::Toggle => self.start_with(Action::Toggle, false),
+            // Wired in the following tasks of the translate-mode plan.
+            Action::TranslateText => self.translate_text(Mode::Translate),
+            Action::ShowTranslation => self.translate_text(Mode::Show),
+            Action::TranslatePress if self.stop(StopTrigger::HotkeyPress) => Ok(()),
+            Action::TranslatePress => self.start_with(Action::Press, true),
+            Action::TranslateToggle if self.stop(StopTrigger::Toggle) => Ok(()),
+            Action::TranslateToggle => self.start_with(Action::Toggle, true),
+            Action::NextLanguage => self.next_language(),
+            Action::QuickTranslate => {
+                shell::show_quick(&self.app);
+                Ok(())
+            }
         }
+    }
+
+    /// Translate the selection (or the whole field) in the focused app. Runs off the hook thread.
+    fn translate_text(self: &Arc<Self>, mode: Mode) -> Result<(), &'static str> {
+        let (generation, cancelled) = {
+            let mut session = lock(&self.session);
+            // Error too: a hint like "select text first" must not swallow the next press.
+            if self.paused()
+                || !matches!(session.state, State::Idle | State::Error)
+                || session.exiting
+            {
+                return Ok(());
+            }
+            let cancelled = Arc::new(AtomicBool::new(false));
+            *lock(&self.cancellation) = Arc::clone(&cancelled);
+            session.generation = session.generation.wrapping_add(1);
+            session.translating = true;
+            self.transition(&mut session, State::Transcribing, None, None);
+            (session.generation, cancelled)
+        };
+        let core = Arc::clone(self);
+        thread::spawn(move || {
+            let result = core.run_translation(mode, &cancelled);
+            let mut session = lock(&core.session);
+            if session.generation != generation || cancelled.load(Ordering::Acquire) {
+                return;
+            }
+            match result {
+                Ok(()) => core.transition(&mut session, State::Idle, None, None),
+                Err(code) => {
+                    // The pill shows the reason as text, so it stays up long enough to read.
+                    let level = if matches!(code, "select_text_first" | "translate_same_language") {
+                        "info"
+                    } else {
+                        "error"
+                    };
+                    core.fail_for(&mut session, code, TRANSLATE_ERROR_MS);
+                    drop(session);
+                    core.notify(level, code);
+                }
+            }
+        });
+        Ok(())
+    }
+
+    fn run_translation(
+        self: &Arc<Self>,
+        mode: Mode,
+        cancelled: &AtomicBool,
+    ) -> Result<(), &'static str> {
+        let settings = self.settings();
+        let t = &settings.translate;
+        let window = inject::foreground().ok_or("focus_lost")?;
+        // A synthetic Ctrl+C while Ctrl+Alt are still down would be Ctrl+Alt+C (© in Word,
+        // a letter on AltGr layouts): never send it then.
+        if !inject::wait_for_modifiers_released(Duration::from_millis(1500)) {
+            return Err("release_keys");
+        }
+        let kind = selection::focus_kind();
+        let owner = self.clipboard_owner()?;
+        let copied = inject::copy_selection(owner, false, cancelled)?;
+        // Ctrl+A leaves the whole field selected; collapse it unless we replace it.
+        let mut collapse = Collapse {
+            armed: false,
+            window,
+        };
+        let next = match selection::decide(&kind, mode, copied) {
+            Next::SelectAllThenCopy => {
+                collapse.armed = true;
+                selection::after_select_all(inject::copy_selection(owner, true, cancelled)?)
+            }
+            next => next,
+        };
+        let Next::Use { text, from_field } = next else {
+            return Err("select_text_first");
+        };
+        selection::check_length(&text)?;
+        // The user's own text: the keyboard layout says what language they type in, so the
+        // translation needs no detection (and "already in the target" needs no second call).
+        // Received text and the popup-only key keep auto-detect: the layout says nothing there.
+        let typed_in = (mode == Mode::Translate && from_field)
+            .then(|| inject::keyboard_langid(window))
+            .flatten()
+            .and_then(|langid| translate::layout_language(langid, &text));
+        let (target, result) = match typed_in {
+            Some(source) => {
+                let target = translate::target_for_source(source, t);
+                let language = match &target {
+                    Target::Same(l) | Target::Reverse(l) => l.clone(),
+                    Target::NoOther => return Err("translate_same_language"),
+                };
+                let mut result =
+                    translate::translate_from(&text, t, Some(source), &language, false, cancelled)?;
+                result.detected.get_or_insert_with(|| source.to_owned());
+                (target, result)
+            }
+            None => {
+                let first = translate::translate(&text, t, &t.target, false, cancelled)?;
+                let target = translate::reverse_target(first.detected.as_deref(), t);
+                let result = match &target {
+                    Target::Same(_) => first,
+                    Target::Reverse(language) => {
+                        translate::translate(&text, t, language, false, cancelled)?
+                    }
+                    Target::NoOther => return Err("translate_same_language"),
+                };
+                (target, result)
+            }
+        };
+        if cancelled.load(Ordering::Acquire) {
+            return Err("cancelled");
+        }
+        let language = match &target {
+            Target::Reverse(l) => l.clone(),
+            _ => t.target.clone(),
+        };
+        let same_window = inject::foreground() == Some(window);
+        let style = serde_json::to_value(translate::effective_style(t))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let item = Item::translation(
+            result.text.clone(),
+            text.clone(),
+            language.clone(),
+            result.detected.clone(),
+            style,
+            Engine::Openrouter,
+        );
+        match selection::output_decision(mode, from_field, &target, same_window) {
+            Output::Replace => {
+                let pasted = inject::inject(
+                    owner,
+                    Some(window),
+                    &result.text,
+                    OutputMode::Paste,
+                    settings.keep_in_clipboard,
+                    cancelled,
+                );
+                match pasted {
+                    Ok(()) => collapse.armed = false,
+                    Err("cancelled") => return Err("cancelled"),
+                    // Focus moved or the paste failed: the translation is not lost.
+                    Err(_) => self.show_bubble(&item, &text, true, window),
+                }
+            }
+            Output::Popup { can_replace } => {
+                self.show_bubble(&item, &text, can_replace, window);
+            }
+        }
+        self.publish_history(item);
+        Ok(())
+    }
+
+    /// Quick-translate window: translate typed text into the target (or back, when it is already
+    /// in the target), keep it in history, return what the window shows.
+    /// `source` None = auto-detect; `target` None = the settings' target. With auto-detect, text
+    /// already in the target goes into the first other favorite, like the hotkeys do.
+    pub fn quick_translate(
+        &self,
+        text: &str,
+        source: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        let settings = self.settings();
+        let mut t = settings.translate.clone();
+        if let Some(target) = target.filter(|s| !s.is_empty()) {
+            t.target = target.to_owned();
+        }
+        let t = &t;
+        selection::check_length(text)?;
+        let never = AtomicBool::new(false);
+        let source = source.filter(|s| !s.is_empty() && *s != "auto");
+        let first = translate::translate_from(text, t, source, &t.target, false, &never)?;
+        let detected = first.detected.clone().or(source.map(str::to_owned));
+        let (language, result) = match (source, translate::reverse_target(detected.as_deref(), t)) {
+            (None, Target::Reverse(l)) => {
+                let again = translate::translate(text, t, &l, false, &never)?;
+                (l, again)
+            }
+            (None, Target::NoOther) => return Err("translate_same_language"),
+            _ => (t.target.clone(), first),
+        };
+        let style = serde_json::to_value(translate::effective_style(t))
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let item = Item::translation(
+            result.text.clone(),
+            text.to_owned(),
+            language.clone(),
+            result.detected.clone(),
+            style,
+            Engine::Openrouter,
+        );
+        self.publish_history(item);
+        Ok(json!({"translation": result.text, "detected": result.detected.or(detected), "target": language}))
+    }
+
+    fn show_bubble(&self, item: &Item, source: &str, can_replace: bool, window: usize) {
+        *lock(&self.bubble) = Some(Bubble {
+            id: item.id.clone(),
+            text: item.text.clone(),
+            window,
+            watch: inject::foreground(),
+        });
+        shell::show_bubble(
+            &self.app,
+            json!({
+                "id": item.id,
+                "source_text": source,
+                "translation": item.text,
+                "detected": item.detected,
+                "target": item.target,
+                "can_replace": can_replace,
+            }),
+        );
+    }
+
+    /// The popup's Replace button: paste the shown translation where it came from.
+    pub fn replace_with_translation(&self, id: &str) -> Result<(), &'static str> {
+        let (text, window) = {
+            let bubble = lock(&self.bubble);
+            let bubble = bubble.as_ref().filter(|b| b.id == id).ok_or("focus_lost")?;
+            (bubble.text.clone(), bubble.window)
+        };
+        self.close_bubble();
+        let owner = self.clipboard_owner()?;
+        inject::inject(
+            owner,
+            Some(window),
+            &text,
+            OutputMode::Paste,
+            self.settings().keep_in_clipboard,
+            &AtomicBool::new(false),
+        )
+        .map_err(|_| "focus_lost")
     }
 
     pub fn lock_dictation(&self) -> Result<(), &'static str> {
@@ -691,7 +1073,7 @@ impl Core {
         }
     }
 
-    fn start(self: &Arc<Self>, action: Action) -> Result<(), &'static str> {
+    fn start_with(self: &Arc<Self>, action: Action, translate: bool) -> Result<(), &'static str> {
         let mut session = lock(&self.session);
         if self.paused() {
             return Ok(());
@@ -735,7 +1117,8 @@ impl Core {
             }
         }
         session.generation = session.generation.wrapping_add(1);
-        let live = (settings.output_mode == OutputMode::Type).then(|| {
+        let plan = translate::dictation_plan(&settings, translate);
+        let live = plan.live.then(|| {
             if action == Action::Press {
                 self.hook.begin_typing();
             }
@@ -755,6 +1138,7 @@ impl Core {
             settings,
             variants,
             live,
+            translate,
         });
         session.pending_stop = None;
         self.transition(&mut session, State::Recording, None, None);
@@ -852,7 +1236,36 @@ impl Core {
         };
         let settings = &recording.settings;
         if let Some(live) = live {
-            let result = live.finish(audio);
+            let mut result = live.finish(audio);
+            // Edit the whole text once and swap it in: a local editor left the draft raw, and a
+            // cloud editor saw each phrase only with the text before it, never the words after.
+            if let Ok(output) = result.as_mut() {
+                if settings.ai_cleanup.enabled
+                    && !output.text.trim().is_empty()
+                    && !cancelled.load(Ordering::Acquire)
+                {
+                    let (edited, _, failure) = self.edit_transcript(
+                        output.text.clone(),
+                        settings,
+                        &recording.variants,
+                        &cancelled,
+                        false,
+                        "",
+                    );
+                    if let Some(code) = failure {
+                        self.notify("error", code);
+                    } else if edited != output.text && !edited.trim().is_empty() {
+                        let replaced = self.clipboard_owner().and_then(|owner| {
+                            inject::replace_typed(owner, recording.target, &output.text, &edited, &cancelled)
+                        });
+                        // Swapped: history and clipboard get the edited text. Otherwise the draft
+                        // on screen stays as it is, and history keeps what is on screen.
+                        if replaced.is_ok() {
+                            output.text = edited;
+                        }
+                    }
+                }
+            }
             let mut session = lock(&self.session);
             if cancelled.load(Ordering::Acquire) || session.generation != generation {
                 return;
@@ -909,13 +1322,44 @@ impl Core {
                 return;
             }
         };
-        let (text, cleanup, failure) = self.edit_transcript(
-            recognized.text,
-            settings,
-            &recording.variants,
-            &cancelled,
-            false,
-        );
+        let mut translation = None;
+        let (text, cleanup, failure) = if recording.translate {
+            let source =
+                postprocess::apply_dictionary(recognized.text, settings, &recording.variants);
+            let started = Instant::now();
+            let t = &settings.translate;
+            let result = if source.trim().is_empty() {
+                Err("empty")
+            } else {
+                translate::translate(&source, t, &t.target, true, &cancelled)
+            };
+            match result {
+                Err("empty") => (String::new(), started.elapsed(), None),
+                Ok(result) => {
+                    let text = result.text.clone();
+                    translation = Some((source, result));
+                    (text, started.elapsed(), None)
+                }
+                Err(code) => {
+                    // Keep what was said in history; paste nothing untranslated.
+                    if code != "cancelled" && !source.trim().is_empty() {
+                        let mut item = Item::new(source, settings.engine);
+                        item.paste_failed = true;
+                        self.publish_history(item);
+                    }
+                    (String::new(), started.elapsed(), Some(code))
+                }
+            }
+        } else {
+            self.edit_transcript(
+                recognized.text,
+                settings,
+                &recording.variants,
+                &cancelled,
+                false,
+                "",
+            )
+        };
         if let Some(code) = failure {
             self.notify("error", code);
         }
@@ -928,7 +1372,7 @@ impl Core {
         }
         if !text.is_empty() {
             // Type mode always finishes through LiveTyping above. Never paste its audio again.
-            debug_assert!(settings.output_mode == OutputMode::Paste);
+            debug_assert!(settings.output_mode == OutputMode::Paste || recording.translate);
             let result = self.clipboard_owner().and_then(|owner| {
                 inject::inject(
                     owner,
@@ -949,7 +1393,26 @@ impl Core {
                 self.fail(&mut session, "paste_recovered");
                 return;
             }
-            self.finish_output(text, settings.engine, stopped, audio_ms);
+            match translation {
+                Some((source, result)) => {
+                    let style = serde_json::to_value(translate::effective_style(&settings.translate))
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let mut item = Item::translation(
+                        text,
+                        source,
+                        settings.translate.target.clone(),
+                        result.detected,
+                        style,
+                        settings.engine,
+                    );
+                    item.audio_ms = (audio_ms > 0).then_some(audio_ms);
+                    self.log("dictation_pasted", Some(millis(stopped.elapsed())));
+                    self.publish_history(item);
+                }
+                None => self.finish_output(text, settings.engine, stopped, audio_ms),
+            }
         }
         // A failed GPU attempt plus a CPU retry is not a normal CPU measurement.
         if let Some((initial_gpu, needs_load)) = timing.filter(|_| !recognized.cpu_fallback) {
@@ -991,6 +1454,7 @@ impl Core {
         variants: &BTreeMap<String, Vec<String>>,
         cancelled: &AtomicBool,
         continuation: bool,
+        before: &str,
     ) -> (String, Duration, Option<&'static str>) {
         let local = settings.ai_cleanup.local_model.as_deref();
         let (text, elapsed, failed) =
@@ -1017,13 +1481,22 @@ impl Core {
                         )
                         .ok()
                 }
-                None => postprocess::remote_cleanup(input, settings, cancelled, continuation),
+                None => {
+                    postprocess::remote_cleanup(input, settings, cancelled, continuation, before)
+                }
             });
         let error = (failed && !cancelled.load(Ordering::Acquire)).then_some(if local.is_some() {
             "local_edit_failed"
         } else {
             "cloud_edit_failed"
         });
+        // A finished AI edit leaves a line too, so the log shows whether cleanup ran at all.
+        if !failed && !elapsed.is_zero() {
+            self.log(
+                if local.is_some() { "local_edit" } else { "cloud_edit" },
+                Some(elapsed.as_millis() as u64),
+            );
+        }
         (text, elapsed, error)
     }
 
@@ -1097,6 +1570,10 @@ impl Core {
         timing: Option<(u64, Option<u64>)>,
     ) {
         session.state = state;
+        let translating = session.translating && state == State::Transcribing;
+        if state != State::Transcribing {
+            session.translating = false;
+        }
         if matches!(state, State::Idle | State::Error) {
             session.live_target = None;
             let _current = lock(&self.cancellation);
@@ -1116,8 +1593,15 @@ impl Core {
             session.locked,
         );
         let mut data = json!({"state": state, "locked": session.locked});
+        if translating {
+            data["activity"] = json!("translate");
+            data["translate_label"] = json!(translate::short_label(&self.settings().translate));
+        }
         if let Some(error) = error {
             data["error_key"] = json!(translated(error));
+        }
+        if state == State::Error {
+            data["hold_ms"] = json!(session.error_hold_ms);
         }
         if let Some((audio_ms, eta_ms)) = timing {
             data["audio_ms"] = json!(audio_ms);
@@ -1128,12 +1612,18 @@ impl Core {
     }
 
     fn fail(self: &Arc<Self>, session: &mut Session, code: &'static str) {
+        self.fail_for(session, code, ERROR_MS);
+    }
+
+    /// Error state for `hold_ms`, then back to idle unless something else started meanwhile.
+    fn fail_for(self: &Arc<Self>, session: &mut Session, code: &'static str, hold_ms: u64) {
         self.log(code, None);
+        session.error_hold_ms = hold_ms;
         self.transition(session, State::Error, Some(code), None);
         let generation = session.generation;
         let weak = Arc::downgrade(self);
         thread::spawn(move || {
-            thread::sleep(Duration::from_millis(1800));
+            thread::sleep(Duration::from_millis(hold_ms));
             if let Some(core) = weak.upgrade() {
                 let mut session = lock(&core.session);
                 if session.state == State::Error && session.generation == generation {
@@ -1255,6 +1745,7 @@ mod tests {
                 settings: Default::default(),
                 variants: Default::default(),
                 live: None,
+                translate: false,
             }),
             ..Default::default()
         }

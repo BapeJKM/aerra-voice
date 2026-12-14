@@ -280,6 +280,12 @@ kbd {
   box-shadow: 0 12px 32px rgba(16, 24, 40, 0.16);
   animation: picker-in 0.12s ease-out;
 }
+.picker-panel[data-status]::after {
+  content: attr(data-status);
+  padding: 6px 12px 10px;
+  color: var(--muted);
+  font-size: 12.5px;
+}
 .picker-panel[data-up] { top: auto; bottom: calc(100% + 6px); }
 @keyframes picker-in { from { opacity: 0; transform: translateY(-3px); } }
 .picker-search {
@@ -314,6 +320,18 @@ kbd {
 #microphone .picker-option { padding-block: 5px; }
 .picker-hint { flex: none; color: var(--muted); font-size: 12.5px; font-weight: 400; font-variant-numeric: tabular-nums; }
 .picker-option svg { flex: none; width: 16px; height: 16px; stroke-width: 2; }
+/* The pin shows on the row under the pointer or keyboard, and always on a pinned language. */
+.picker-pin {
+  flex: none; display: grid; place-items: center; width: 26px; height: 26px; margin-right: -4px;
+  padding: 0; border: 0; border-radius: 6px; background: none; color: var(--muted); cursor: pointer; opacity: 0;
+}
+.picker-pin svg { width: 15px; height: 15px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linejoin: round; }
+.picker-option:hover .picker-pin, .picker-option.active .picker-pin { opacity: 1; }
+.picker-pin:hover { color: var(--text); background: var(--surface); }
+.picker-pin.on { opacity: 1; color: var(--accent); }
+.picker-pin.on svg { fill: currentColor; }
+.picker-pin[aria-disabled="true"] { cursor: default; }
+.picker-pin[aria-disabled="true"]:hover { color: var(--accent); background: none; }
 .picker-sep { height: 1px; margin: 6px 4px; background: var(--border); }
 .picker-empty { padding: 10px; color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .picker-panel { animation: none; } }

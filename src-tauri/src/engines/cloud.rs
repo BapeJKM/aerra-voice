@@ -125,8 +125,17 @@ pub struct CloudModel {
     pub latency_ms: Option<u64>,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SpeechModel {
+    pub id: String,
+    pub name: String,
+    pub format: crate::settings::SpeechFormat,
+    pub voices: Vec<String>,
+}
+
 #[derive(Clone)]
 pub struct Cloud {
+    speech: Arc<Cache<Vec<SpeechModel>>>,
     stt_catalog: Arc<Cache<Vec<SttModel>>>,
     model_list: Arc<Cache<Vec<CatalogModel>>>,
     editors: Arc<Cache<Vec<CloudModel>>>,
@@ -135,6 +144,7 @@ pub struct Cloud {
 impl Cloud {
     pub fn new(root: PathBuf) -> Self {
         Self {
+            speech: Arc::new(Cache::new(root.join("openrouter-speech-models.json"))),
             editors: Arc::new(Cache::new(root.join("openrouter-cleanup-models.json"))),
             stt_catalog: Arc::new(Cache::new(root.join("openrouter-stt-catalog.json"))),
             model_list: Arc::new(Cache::new(root.join("openrouter-model-list.json"))),
@@ -146,6 +156,23 @@ impl Cloud {
         self.model_list
             .try_cached()
             .map(|catalog| visible_models(&catalog, saved, Utc::now().date_naive()))
+    }
+
+    pub fn cached_speech_format(&self, id: &str) -> Option<crate::settings::SpeechFormat> {
+        self.speech.try_cached()?.iter().find(|m| m.id == id).map(|m| m.format)
+    }
+
+    pub fn list_speech_models(&self) -> CloudResult<Vec<SpeechModel>> {
+        let models = self.speech.get(|| {
+            let entries: Vec<Value> = get_data(client()?.get(format!("{OPENROUTER}/audio/speech/models")))?;
+            let mut list: Vec<_> = entries.iter().filter_map(speech_model).collect();
+            if list.is_empty() {
+                return Err("network_error");
+            }
+            list.sort_by_cached_key(|m| m.name.to_lowercase());
+            Ok(list)
+        })?;
+        Ok(models.as_ref().clone())
     }
 
     pub fn list_cleanup_models(&self) -> CloudResult<Vec<CloudModel>> {
@@ -523,6 +550,50 @@ fn response_data<T: DeserializeOwned>(response: Response) -> CloudResult<T> {
 
 fn get_data<T: DeserializeOwned>(request: reqwest::blocking::RequestBuilder) -> CloudResult<T> {
     response_data(public_request(request)?)
+}
+
+fn speech_model(value: &Value) -> Option<SpeechModel> {
+    use crate::settings::{speech_voice_id, translator_id, SpeechFormat};
+    let id = value["id"].as_str().filter(|id| translator_id(id))?;
+    let speech = value["output_modalities"].as_array()?.iter().find(|m| m["type"] == "speech")?;
+    let params = &speech["supported_parameters"];
+    let formats = params["response_format"]["values"].as_array()?;
+    let format = if formats.iter().any(|f| f == "mp3") {
+        SpeechFormat::Mp3
+    } else if formats.iter().any(|f| f == "wav") {
+        SpeechFormat::Wav
+    } else {
+        return None;
+    };
+    let voice = &params["voice"];
+    let voices = if voice["type"] == "enum" {
+        voice["values"].as_array().into_iter().flatten()
+            .filter_map(Value::as_str).filter(|v| speech_voice_id(v)).map(str::to_owned).collect()
+    } else {
+        Vec::new()
+    };
+    Some(SpeechModel { id: id.into(), name: value["name"].as_str().unwrap_or(id).into(), format, voices })
+}
+
+#[test]
+fn speech_catalog_requires_playable_audio_and_safe_voices() {
+    use crate::settings::SpeechFormat;
+    let model = |formats: Value| json!({"id":"a/b","output_modalities":[{"type":"speech",
+        "supported_parameters":{"response_format":{"values":formats},"voice":{"type":"enum","values":["V.1",null,"<>"]}}}]});
+    assert!(speech_model(&model(json!(["pcm"]))).is_none());
+    let wav = speech_model(&model(json!(["pcm","wav"]))).unwrap();
+    assert_eq!(wav.format, SpeechFormat::Wav);
+    assert_eq!(wav.voices, ["V.1"]);
+    assert_eq!(speech_model(&model(json!(["wav","mp3"]))).unwrap().format, SpeechFormat::Mp3);
+}
+
+#[test]
+#[ignore = "requires live public OpenRouter catalog"]
+fn live_speech_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let list = Cloud::new(dir.path().into()).list_speech_models().unwrap();
+    println!("Available speech models: {}", list.len());
+    assert!(list.iter().any(|m| !m.voices.is_empty()));
 }
 
 fn text_model(value: &Value) -> Option<CloudModel> {

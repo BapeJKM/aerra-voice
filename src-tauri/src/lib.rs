@@ -18,4 +18,6 @@ pub mod inject;
 pub mod models;
 pub mod postprocess;
 pub mod secrets;
+pub mod selection;
 pub mod settings;
+pub mod translate;

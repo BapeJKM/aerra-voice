@@ -1,0 +1,23 @@
+/* Both translation windows inherit Aerra Voice themes from base.css. */
+.quick, .bubble {
+  position: relative;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+.grip, .resize {
+  display: grid;
+  place-items: center;
+  flex: none;
+  color: var(--muted);
+  border-radius: 6px;
+  user-select: none;
+}
+.grip { width: 22px; height: 32px; margin-left: -6px; cursor: grab; }
+.grip:active { cursor: grabbing; }
+.grip svg { width: 20px; height: 20px; fill: currentColor; pointer-events: none; }
+.resize { position: absolute; bottom: 1px; right: 1px; width: 19px; height: 19px; cursor: nwse-resize; }
+.resize svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; pointer-events: none; }
+.grip:hover, .resize:hover { color: var(--accent); background: var(--accent-soft); }

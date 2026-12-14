@@ -5,6 +5,7 @@
     "core:event:allow-listen",
     "core:event:allow-unlisten",
     "allow-get-settings",
+    "allow-list-speech-models",
     "allow-update-settings",
     "allow-get-status",
     "allow-list-microphones",
@@ -35,6 +36,7 @@
     "allow-set-pill-interactive",
     "allow-open-main-window",
     "allow-check-update",
-    "allow-install-update"
+    "allow-install-update",
+    "allow-list-translate-languages"
   ]
 }

@@ -27,8 +27,8 @@ use windows_sys::Win32::{
     },
     UI::{
         Input::KeyboardAndMouse::{
-            SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-            VK_CONTROL,
+            GetAsyncKeyState, GetKeyboardLayout, SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+            KEYEVENTF_EXTENDEDKEY, KEYEVENTF_UNICODE, VK_CONTROL, VK_LEFT, VK_RIGHT, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
         },
         WindowsAndMessaging::{
             BringWindowToTop, GetForegroundWindow, GetWindowThreadProcessId, IsWindow,
@@ -136,6 +136,16 @@ impl Restore {
         self.version = ClipboardVersion::Sequence(unsafe { GetClipboardSequenceNumber() });
         result
     }
+}
+
+/// Language id (LANGID) of the keyboard layout active in `window`'s thread.
+pub fn keyboard_langid(window: usize) -> Option<u16> {
+    let thread = unsafe { GetWindowThreadProcessId(window as HWND, std::ptr::null_mut()) };
+    if thread == 0 {
+        return None;
+    }
+    let layout = unsafe { GetKeyboardLayout(thread) } as usize;
+    (layout != 0).then_some((layout & 0xFFFF) as u16)
 }
 
 pub fn foreground() -> Option<usize> {
@@ -345,6 +355,126 @@ impl Drop for ClipboardData {
     }
 }
 
+/// How long Ctrl+C may take to put the selection on the clipboard.
+const COPY_WAIT: Duration = Duration::from_millis(300);
+
+/// Wait until Ctrl, Alt, Shift and Win are up, so a synthetic Ctrl+C is not Ctrl+Alt+C.
+pub fn wait_for_modifiers_released(max: Duration) -> bool {
+    let deadline = Instant::now() + max;
+    loop {
+        let held = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN]
+            .iter()
+            .any(|vk| unsafe { GetAsyncKeyState(i32::from(*vk)) } < 0);
+        if !held {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(15));
+    }
+}
+
+fn chord(letter: u16) -> [INPUT; 4] {
+    [
+        key(VK_CONTROL, 0, 0),
+        key(letter, 0, 0),
+        key(letter, 0, KEYEVENTF_KEYUP),
+        key(VK_CONTROL, 0, KEYEVENTF_KEYUP),
+    ]
+}
+
+fn read_text(clipboard: &Clipboard) -> Option<String> {
+    let _ = clipboard;
+    unsafe {
+        let source = GetClipboardData(u32::from(CF_UNICODETEXT));
+        if source.is_null() {
+            return None;
+        }
+        let units = GlobalSize(source) / 2;
+        let data = GlobalLock(source).cast::<u16>();
+        if data.is_null() {
+            return None;
+        }
+        let slice = std::slice::from_raw_parts(data, units);
+        let end = slice.iter().position(|u| *u == 0).unwrap_or(units);
+        let text = String::from_utf16_lossy(&slice[..end]);
+        GlobalUnlock(source);
+        Some(text)
+    }
+}
+
+/// Copy the focused app's selection (after Ctrl+A when `select_all`) and put the user's
+/// clipboard back. `None` when Ctrl+C changed nothing within 300 ms.
+pub fn copy_selection(
+    owner: usize,
+    select_all: bool,
+    cancelled: &AtomicBool,
+) -> Result<Option<String>, &'static str> {
+    // A paste still settling needs its restore first, or our snapshot would hold the paste.
+    let settle = Instant::now() + Duration::from_millis(1200);
+    while !restore_clipboard(false) && Instant::now() < settle {
+        thread::sleep(Duration::from_millis(25));
+    }
+    restore_clipboard(true);
+    let previous = Clipboard::open(owner)?.snapshot()?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("cancelled");
+    }
+    let before = unsafe { GetClipboardSequenceNumber() };
+    if select_all {
+        send(&chord(u16::from(b'A')))?;
+        thread::sleep(Duration::from_millis(40));
+    }
+    send(&chord(u16::from(b'C')))?;
+    let deadline = Instant::now() + COPY_WAIT;
+    while unsafe { GetClipboardSequenceNumber() } == before && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(10));
+    }
+    if unsafe { GetClipboardSequenceNumber() } == before {
+        return Ok(None);
+    }
+    // Some apps write several formats one after another; let them finish.
+    thread::sleep(Duration::from_millis(30));
+    // Clipboard managers and Office can hold the clipboard for a while: keep trying for 1 s.
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let clipboard = loop {
+        match Clipboard::open(owner) {
+            Ok(clipboard) => break Some(clipboard),
+            Err(_) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
+            Err(_) => break None,
+        }
+    };
+    let Some(clipboard) = clipboard else {
+        park_restore(owner, previous);
+        return Err("clipboard_unavailable");
+    };
+    let text = read_text(&clipboard);
+    let mut copy = previous.iter().map(ClipboardData::duplicate).collect::<Result<Vec<_>, _>>()?;
+    if clipboard.replace(&mut copy).is_err() {
+        drop(clipboard);
+        park_restore(owner, previous);
+    }
+    Ok(text)
+}
+
+/// Hand the user's clipboard to the pending-restore loop (Core polls `restore_clipboard`).
+fn park_restore(owner: usize, previous: Vec<ClipboardData>) {
+    *RESTORE.lock().expect("restore lock") = Some(Restore {
+        owner,
+        version: ClipboardVersion::Sequence(unsafe { GetClipboardSequenceNumber() }),
+        previous,
+        at: Instant::now(),
+    });
+}
+
+/// Collapse a selection left by Ctrl+A (caret to its end), so the next keystroke cannot
+/// replace the whole field or document.
+pub fn collapse_selection() {
+    let right = 0x27;
+    let _ = send(&[key(right, 0, 0), key(right, 0, KEYEVENTF_KEYUP)]);
+}
+
 pub fn copy(owner: usize, text: &str) -> Result<(), &'static str> {
     let data = ClipboardData::text(text)?;
     Clipboard::open(owner)?.replace(&mut [data]).map(|_| ())
@@ -432,6 +562,8 @@ pub fn type_live(
     text: &str,
     cancelled: &AtomicBool,
 ) -> Result<(), &'static str> {
+    // One SendInput per character: batching drops or repeats characters in some editors
+    // (Windows 11 Notepad), and per-character input is still instant.
     type_text(text, |keys| {
         if cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
@@ -441,6 +573,71 @@ pub fn type_live(
         }
         send(keys)
     })
+}
+
+/// Whitespace-insensitive comparison: fields may turn a typed newline into a space or nothing.
+pub fn same_draft(on_screen: &str, typed: &str) -> bool {
+    let squash = |s: &str| s.split_whitespace().collect::<String>();
+    squash(on_screen) == squash(typed)
+}
+
+/// Replace the live draft just typed before the caret with `text`, only when it is provably
+/// still there: select it with Shift+Left, copy, compare, then type over the selection. Any
+/// mismatch (the user clicked elsewhere, typed, autocorrect, an emoji counted differently)
+/// collapses the selection back and leaves the draft untouched. Err("draft_changed") then.
+#[cfg(feature = "desktop")]
+pub fn replace_typed(
+    owner: usize,
+    target: Option<usize>,
+    typed: &str,
+    text: &str,
+    cancelled: &AtomicBool,
+) -> Result<(), &'static str> {
+    // Ctrl still held from the hotkey would turn Shift+Left into word selection.
+    if !wait_for_modifiers_released(Duration::from_millis(1500)) {
+        return Err("release_keys");
+    }
+    let check = || {
+        if cancelled.load(Ordering::Acquire) {
+            Err("cancelled")
+        } else if target.is_none() || foreground() != target {
+            Err("injection_focus_changed")
+        } else {
+            Ok(())
+        }
+    };
+    check()?;
+    let count = typed.chars().count();
+    send(&[key(VK_SHIFT, 0, 0)])?;
+    let mut selecting = Ok(());
+    for _ in 0..count {
+        selecting = check().and_then(|()| {
+            send(&[
+                key(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY),
+                key(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+            ])
+        });
+        if selecting.is_err() {
+            break;
+        }
+    }
+    let _ = send(&[key(VK_SHIFT, 0, KEYEVENTF_KEYUP)]);
+    selecting?;
+    thread::sleep(Duration::from_millis(40));
+    let selected = copy_selection(owner, false, cancelled);
+    let matches = matches!(&selected, Ok(Some(s)) if same_draft(s, typed));
+    if !matches {
+        // Right collapses the selection to its end: the caret goes back where it was.
+        let _ = send(&[
+            key(VK_RIGHT, 0, KEYEVENTF_EXTENDEDKEY),
+            key(VK_RIGHT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ]);
+        selected?;
+        return Err("draft_changed");
+    }
+    check()?;
+    // Pasting replaces the selection.
+    inject(owner, target, text, OutputMode::Paste, false, cancelled)
 }
 
 pub fn inject(
@@ -595,6 +792,41 @@ fn paste(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Real input into a fresh Notepad: type a draft, swap it for the edited text, read it back.
+    /// cargo test --lib live_replace_in_notepad -- --ignored
+    #[test]
+    #[ignore]
+    #[cfg(feature = "desktop")]
+    fn live_replace_in_notepad() {
+        let mut child = std::process::Command::new("notepad.exe").spawn().unwrap();
+        thread::sleep(Duration::from_millis(2500));
+        let window = foreground();
+        let flag = AtomicBool::new(false);
+        assert_ne!(window, None);
+        let owner = window.unwrap();
+        inject(owner, window, "Prefix kept. ", OutputMode::Paste, false, &flag).unwrap();
+        inject(owner, window, "helo wrld this is draft", OutputMode::Paste, false, &flag).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let result = replace_typed(owner, window, "helo wrld this is draft", "Hello world, this is the draft.", &flag);
+        thread::sleep(Duration::from_millis(600));
+        send(&chord(u16::from(b'A'))).unwrap();
+        let all = copy_selection(owner, false, &flag).unwrap();
+        // Leave Notepad empty so nothing is restored next time.
+        send(&[key(0x2E, 0, 0), key(0x2E, 0, KEYEVENTF_KEYUP)]).unwrap();
+        thread::sleep(Duration::from_millis(200));
+        let _ = child.kill();
+        assert_eq!(result, Ok(()));
+        assert_eq!(all.as_deref().map(str::trim_end), Some("Prefix kept. Hello world, this is the draft."));
+    }
+
+    #[test]
+    fn draft_comparison_ignores_whitespace_changes_only() {
+        assert!(same_draft("Hello world", "Hello\nworld"));
+        assert!(same_draft("Hello  world ", "Hello world"));
+        assert!(!same_draft("Hello word", "Hello world"));
+        assert!(!same_draft("", "Hello"));
+    }
 
     #[test]
     fn delayed_clipboard_access_rechecks_cancellation_and_ownership() {

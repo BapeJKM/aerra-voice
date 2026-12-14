@@ -20,6 +20,9 @@ use windows_sys::Win32::{
 
 pub(super) const TRAY: &str = "aerra";
 const UI_ERROR: &str = "state_error";
+/// One WebView2 environment serves every window, so all windows pass the same arguments: wry's
+/// defaults plus autoplay, which lets the popup read a new translation aloud without a click.
+const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
 
 pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Error>> {
     let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(PathBuf::from("index.html")))
@@ -27,6 +30,7 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .inner_size(960.0, 680.0)
         .min_inner_size(720.0, 520.0)
         .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
         .build()?;
     #[cfg(target_os = "macos")]
     {
@@ -68,8 +72,40 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .focusable(false)
         .focused(false)
         .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
         .build()?;
     pill.set_ignore_cursor_events(true)?;
+    // Translation popup: clickable but never focused, so the user's app keeps the keyboard.
+    WebviewWindowBuilder::new(app, "bubble", WebviewUrl::App(PathBuf::from("bubble.html")))
+        .title("Aerra Voice translation")
+        .inner_size(BUBBLE_WIDTH, 160.0)
+        // Long translations: the user can pull the corner grip to read more at once.
+        .resizable(true)
+        .min_inner_size(360.0, 140.0)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
+        .build()?;
+    // Quick translate: a small window the user types into, so unlike the popup it takes focus.
+    WebviewWindowBuilder::new(app, "quick", WebviewUrl::App(PathBuf::from("quick.html")))
+        .title("Aerra Voice quick translate")
+        .inner_size(QUICK_WIDTH, QUICK_HEIGHT)
+        .min_inner_size(460.0, 320.0)
+        .resizable(true)
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
+        .build()?;
     let handle = app.handle();
     let menu = Menu::new(handle)?;
     let icon = app
@@ -183,6 +219,19 @@ pub fn sync_pill(app: &AppHandle, state: State, mode: PillMode) {
             }
         }
         let _ = pill.show();
+    });
+}
+
+/// Show the idle pill for a moment (the page shows the new translate label), then hide it again
+/// unless the pill is always on or a dictation started meanwhile.
+pub fn flash_pill(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let core = app.state::<std::sync::Arc<super::core::Core>>().inner().clone();
+        sync_pill(&app, State::Idle, PillMode::Always);
+        std::thread::sleep(std::time::Duration::from_millis(1400));
+        let state = core.state();
+        sync_pill(&app, state, core.settings().pill_mode);
     });
 }
 
@@ -302,4 +351,91 @@ pub async fn install_update(app: &AppHandle) -> Result<(), &'static str> {
     }
     update.install(bytes).map_err(|_| "network_error")?;
     app.restart();
+}
+
+const BUBBLE_WIDTH: f64 = 360.0;
+/// The tallest the popup grows (the page sizes itself up to this).
+const BUBBLE_MAX_HEIGHT: f64 = 420.0;
+
+/// Show the translation popup next to the cursor, inside the monitor's work area.
+pub fn show_bubble(app: &AppHandle, payload: serde_json::Value) {
+    let _ = app.emit_to("bubble", "translation_ready", payload);
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let Some(bubble) = app.get_webview_window("bubble") else {
+            return;
+        };
+        if let Some((cursor, monitor)) = app.cursor_position().ok().and_then(|c| {
+            app.monitor_from_point(c.x, c.y).ok().flatten().map(|m| (c, m))
+        }) {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            let (w, h) = ((BUBBLE_WIDTH * scale) as i32, (BUBBLE_MAX_HEIGHT * scale) as i32);
+            let offset = (12.0 * scale) as i32;
+            let right = work.position.x + work.size.width as i32;
+            let bottom = work.position.y + work.size.height as i32;
+            let x = (cursor.x as i32 + offset).min(right - w).max(work.position.x);
+            let y = (cursor.y as i32 + offset).min(bottom - h).max(work.position.y);
+            let _ = bubble.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = bubble.show();
+    });
+}
+
+const QUICK_WIDTH: f64 = 520.0;
+const QUICK_HEIGHT: f64 = 340.0;
+
+/// Show the quick-translate window centred on the monitor with the cursor, focused for typing.
+pub fn show_quick(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        let Some(quick) = app.get_webview_window("quick") else {
+            return;
+        };
+        if quick.is_visible().unwrap_or(false) {
+            // The hotkey again closes it, like a toggle.
+            let _ = app.emit_to("quick", "quick_hidden", ());
+            let _ = quick.hide();
+            return;
+        }
+        if let Some(monitor) = app
+            .cursor_position()
+            .ok()
+            .and_then(|c| app.monitor_from_point(c.x, c.y).ok().flatten())
+            .or_else(|| app.primary_monitor().ok().flatten())
+        {
+            let scale = monitor.scale_factor();
+            let work = monitor.work_area();
+            let (w, h) = quick.outer_size()
+                .map(|size| (size.width as i32, size.height as i32))
+                .unwrap_or(((QUICK_WIDTH * scale) as i32, (QUICK_HEIGHT * scale) as i32));
+            let x = work.position.x + (work.size.width as i32 - w).max(0) / 2;
+            let y = work.position.y + (work.size.height as i32 - h).max(0) / 3;
+            let _ = quick.set_position(PhysicalPosition::new(x, y));
+        }
+        let _ = quick.show();
+        let _ = quick.set_focus();
+        let _ = app.emit_to("quick", "quick_open", ());
+    });
+}
+
+pub fn hide_quick(app: &AppHandle) {
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        if let Some(window) = app.get_webview_window("quick") {
+            let _ = app.emit_to("quick", "quick_hidden", ());
+            let _ = window.hide();
+        }
+    });
+}
+
+pub fn hide_bubble(app: &AppHandle) {
+    // Reading aloud must not go on in a hidden window.
+    let _ = app.emit_to("bubble", "bubble_hidden", ());
+    let app = app.clone();
+    let _ = app.clone().run_on_main_thread(move || {
+        if let Some(window) = app.get_webview_window("bubble") {
+            let _ = window.hide();
+        }
+    });
 }

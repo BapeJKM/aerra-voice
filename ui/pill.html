@@ -23,7 +23,13 @@
     <span id="long-text" class="long-text" aria-hidden="true"></span>
     <span id="long-time" class="long-time" aria-hidden="true"></span>
     <span class="long-track" aria-hidden="true"><i id="long-bar"></i></span>
+    <div class="translating" aria-hidden="true">
+      <svg class="tr-icon" viewBox="0 0 24 24"><path d="M4 5.5h9M8.5 3.5v2M6 5.5c.6 3 2.6 5.4 5.5 6.6M11 5.5c-.7 3.4-3 6-6.5 7.2"/><path d="M12.5 20.5l3.8-9h.4l3.8 9M13.9 17.4h5.2"/></svg>
+      <span class="tr-text"><span id="tr-word"></span><span class="tr-arrow">→</span><b id="tr-target"></b></span>
+    </div>
     <svg class="err" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>
+    <span id="err-text" class="err-text" aria-hidden="true"></span>
+    <span id="notice" class="notice" aria-hidden="true"></span>
     <span id="label" class="sr-only"></span>
   </div>
   <script type="module" src="js/pill.js"></script>

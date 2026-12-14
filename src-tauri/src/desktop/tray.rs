@@ -227,6 +227,22 @@ enum Entry {
     Group(String, Vec<Entry>, bool),
     Line,
 }
+fn tone_id(style: crate::settings::TranslateStyle) -> &'static str {
+    use crate::settings::TranslateStyle::*;
+    match style {
+        Normal => "normal",
+        Chat => "chat",
+        Raw => "raw",
+    }
+}
+fn tone_name(style: crate::settings::TranslateStyle) -> &'static str {
+    use crate::settings::TranslateStyle::*;
+    match style {
+        Normal => "Normal",
+        Chat => "Chat",
+        Raw => "Raw",
+    }
+}
 fn action(id: impl Into<String>, label: impl Into<String>, enabled: bool) -> Entry {
     Entry::Action(id.into(), label.into(), enabled)
 }
@@ -467,6 +483,33 @@ fn entries(
                 action("output_mode:paste", mark(inserts, paste), true),
                 action("output_mode:type", mark(!inserts, typing), true),
             ],
+        ),
+        group(
+            t("Translate into", "Переводить на", "Перекладати на"),
+            &label(&s.translate.target),
+            s.translate
+                .favorites
+                .iter()
+                .map(|f| action(format!("translate_target:{f}"), mark(*f == s.translate.target, &label(f)), true))
+                .collect(),
+        ),
+        group(
+            t("Translation tone", "Тон перевода", "Тон перекладу"),
+            tone_name(crate::translate::effective_style(&s.translate)),
+            [
+                crate::settings::TranslateStyle::Normal,
+                crate::settings::TranslateStyle::Chat,
+                crate::settings::TranslateStyle::Raw,
+            ]
+            .into_iter()
+            .map(|style| {
+                action(
+                    format!("translate_style:{}", tone_id(style)),
+                    mark(style == crate::translate::effective_style(&s.translate), tone_name(style)),
+                    style != crate::settings::TranslateStyle::Raw || crate::translate::supports_raw(&s.translate),
+                )
+            })
+            .collect(),
         ),
         Line,
         action(
@@ -713,6 +756,8 @@ fn perform(
             return Err("model_missing")
         }
         "cloud_model" if s.engine != Engine::Openrouter => return Err("invalid_setting"),
+        "translate_target" => json!({"translate": {"target": value}}),
+        "translate_style" => json!({"translate": {"style": value}}),
         "engine" | "microphone" | "language" | "output_mode" | "cloud_model" | "local_model" => {
             json!({(key):value})
         }

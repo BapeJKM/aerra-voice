@@ -24,7 +24,7 @@ use std::{
     },
 };
 
-pub use cloud::{check_key, client, Cloud, CloudModel};
+pub use cloud::{check_key, client, Cloud, CloudModel, SpeechModel};
 pub(crate) use cloud::{transcription_client, wait_for_http};
 
 pub const PARAKEET_ID: &str = "parakeet-v3";
@@ -187,9 +187,9 @@ impl EngineBank {
         Some((local.gpu(settings).backend, !local.has_model(settings)))
     }
 
-    pub fn tick(&self) {
+    pub fn tick(&self, settings: &Settings) {
         if let Ok(mut local) = self.local.try_lock() {
-            local.reap_idle();
+            local.reap_idle(settings.model_idle_timeout());
         }
     }
 }

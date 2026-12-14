@@ -21,7 +21,6 @@ use whisper_rs::{
 };
 
 const GPU_RETRY_DELAY: Duration = Duration::from_secs(60);
-const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 enum Recognizer {
     Whisper(WhisperState),
@@ -137,32 +136,32 @@ impl Local {
         };
         #[cfg(windows)]
         if let Some(worker) = worker {
-            return worker.has_model(&settings.local_model, IDLE_TIMEOUT);
+            return worker.has_model(&settings.local_model, settings.model_idle_timeout());
         }
         self.loaded.as_ref().is_some_and(|loaded| {
             loaded.model == settings.local_model
                 && loaded.device == settings.device
-                && loaded.last_used.elapsed() < IDLE_TIMEOUT
+                && loaded.last_used.elapsed() < settings.model_idle_timeout()
         })
     }
 
-    pub fn reap_idle(&mut self) {
+    pub fn reap_idle(&mut self, timeout: Duration) {
         #[cfg(all(windows, feature = "desktop"))]
         if let Some(worker) = &mut self.cuda_worker {
-            worker.reap_idle(IDLE_TIMEOUT);
+            worker.reap_idle(timeout);
         }
         #[cfg(all(windows, feature = "desktop"))]
         if let Some(worker) = &mut self.worker {
-            worker.reap_idle(IDLE_TIMEOUT);
+            worker.reap_idle(timeout);
         }
         #[cfg(all(windows, feature = "desktop"))]
         if let Some(worker) = &mut self.cpu_worker {
-            worker.reap_idle(IDLE_TIMEOUT);
+            worker.reap_idle(timeout);
         }
         if self
             .loaded
             .as_ref()
-            .is_some_and(|model| model.last_used.elapsed() >= IDLE_TIMEOUT)
+            .is_some_and(|model| model.last_used.elapsed() >= timeout)
         {
             self.loaded = None;
         }
@@ -259,7 +258,7 @@ impl Local {
         cancelled: Arc<AtomicBool>,
         loading: &mut dyn FnMut(bool),
     ) -> EngineResult<String> {
-        self.reap_idle();
+        self.reap_idle(settings.model_idle_timeout());
         if self.loaded.as_ref().is_none_or(|loaded| {
             loaded.model != settings.local_model || loaded.device != settings.device
         }) {

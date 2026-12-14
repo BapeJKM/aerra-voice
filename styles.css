@@ -545,7 +545,7 @@ h1 {
 
 .footer {
   position: relative; z-index: 5;
-  display: flex; align-items: center; justify-content: center;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: center;
   gap: 16px;
   padding: 30px 32px 38px;
   border-top: 1px solid var(--line);
@@ -684,3 +684,6 @@ p { text-wrap: pretty; }
   .tour { gap: 12px; }
   .nav nav { display: none; }
 }
+
+.card p a { color: var(--accent); text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent); text-underline-offset: 3px; }
+.card p a:hover { text-decoration-color: var(--accent); }

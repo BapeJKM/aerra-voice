@@ -156,17 +156,25 @@ pub(crate) fn messages(text: &str, settings: &Settings, tuned: bool, continuatio
     if continuation {
         system.push_str("\nThis phrase continues an unfinished sentence. Keep its opening case and output only this phrase.");
     }
+    // The local editor has a small context; a cloud model gets the whole dictionary, so it can
+    // also fix near-miss spellings ("Aera" for "Aerra") that exact matching cannot catch safely.
+    let local = settings.ai_cleanup.local_model.is_some();
     let dictionary = settings
         .dictionary
         .iter()
-        .take(32)
+        .take(if local { 32 } else { 300 })
         .map(|w| w.trim())
         .filter(|w| !w.is_empty())
         .collect::<Vec<_>>()
         .join(", ");
-    if settings.ai_cleanup.local_model.is_some() && !dictionary.is_empty() {
-        system.push_str("\n\nCUSTOM DICTIONARY: ");
-        system.extend(dictionary.chars().take(384));
+    if !dictionary.is_empty() {
+        if local {
+            system.push_str("\n\nCUSTOM DICTIONARY: ");
+            system.extend(dictionary.chars().take(384));
+        } else {
+            system.push_str("\n\nCUSTOM DICTIONARY (names and terms the speaker uses). Spell them exactly as written here, including case. When a word in the transcript is a misheard or misspelled form of one of them (it sounds alike and fits the context), write the dictionary spelling. Never insert a term that was not said: ");
+            system.extend(dictionary.chars().take(6000));
+        }
     }
     let safe = text
         .replace("</transcript>", "&lt;/transcript&gt;")
@@ -174,15 +182,39 @@ pub(crate) fn messages(text: &str, settings: &Settings, tuned: bool, continuatio
     json!([{"role":"system","content":system},{"role":"user","content":format!("<transcript>\n{safe}\n</transcript>")}])
 }
 
+/// Live typing sends one phrase at a time. The text already on screen goes with it, so the
+/// model edits the phrase the way it would inside the whole text (case, names, punctuation).
+pub(crate) const BEFORE_CHARS: usize = 1500;
+
+pub(crate) fn with_context(mut messages: Value, before: &str) -> Value {
+    let before = before.trim();
+    if before.is_empty() {
+        return messages;
+    }
+    let skip = before.chars().count().saturating_sub(BEFORE_CHARS);
+    let tail: String = before.chars().skip(skip).collect();
+    let safe = tail
+        .replace("</previous>", "&lt;/previous&gt;")
+        .replace("<previous>", "&lt;previous&gt;");
+    if let Some(system) = messages[0]["content"].as_str() {
+        messages[0]["content"] = json!(format!(
+            "{system}\n\nThe speaker already wrote the text inside <previous>; it is final. Use it only as context for this phrase (names, terms, case, how a sentence continues). Never repeat, edit or answer it. Output only the edited phrase from <transcript>.\n<previous>\n{safe}\n</previous>"
+        ));
+    }
+    messages
+}
+
 pub(crate) fn remote_cleanup(
     text: &str,
     settings: &Settings,
     cancelled: &AtomicBool,
     continuation: bool,
+    before: &str,
 ) -> Option<String> {
     let model = &settings.ai_cleanup.model;
     let key = secrets::get(Provider::Openrouter).ok()??;
-    let mut body = json!({"model":model, "messages":messages(text,settings,false,continuation)});
+    let messages = with_context(messages(text, settings, false, continuation), before);
+    let mut body = json!({"model":model, "messages":messages});
     if !model.starts_with("@preset/") {
         body["max_tokens"] = json!(4096);
     }
@@ -250,6 +282,34 @@ pub(crate) fn process(
 mod tests {
     use super::*;
     use crate::settings::Snippet;
+
+    #[test]
+    fn live_phrase_carries_the_tail_of_the_text_already_written() {
+        let s = Settings::default();
+        let plain = messages("next phrase", &s, false, true);
+        assert_eq!(with_context(plain.clone(), "  "), plain);
+        let long = format!("{}<previous>end", "x".repeat(BEFORE_CHARS * 2));
+        let m = with_context(plain, &long);
+        let system = m[0]["content"].as_str().unwrap();
+        assert!(system.contains("&lt;previous&gt;end\n</previous>"));
+        assert!(!system.contains(&"x".repeat(BEFORE_CHARS)));
+        assert_eq!(m[1]["content"], "<transcript>\nnext phrase\n</transcript>");
+    }
+
+    #[test]
+    fn cloud_cleanup_gets_the_dictionary_with_near_miss_instructions() {
+        let settings = Settings {
+            dictionary: vec!["Aerra".into(), "OpenRouter".into()],
+            ..Default::default()
+        };
+        let system = messages("aera is great", &settings, false, false)[0]["content"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(settings.ai_cleanup.local_model.is_none());
+        assert!(system.contains("Aerra, OpenRouter"));
+        assert!(system.contains("misheard or misspelled"));
+    }
 
     #[test]
     fn canonical_dictionary_handles_unicode_and_punctuation() {

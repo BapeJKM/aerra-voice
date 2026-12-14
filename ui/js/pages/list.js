@@ -22,11 +22,22 @@ function row(app, item, onDelete, withTime) {
     setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1400);
   });
 
-  return h("li.item", null,
+  const translated = item.kind === "translation";
+  const copySource = translated ? iconButton("copy", t("copy_original"), async () => {
+    try { await invoke("copy_text", { text: item.source_text }); } catch (e) { app.toastError(e); return; }
+    app.toast(t("copied"), "success");
+  }, ".secondary-copy") : null;
+  const direction = translated
+    ? [item.detected, item.target].filter(Boolean).join(" → ") + (item.style ? " · " + t("tone_" + item.style) : "")
+    : "";
+
+  return h("li.item" + (translated ? ".translated" : ""), null,
     h("p.item-text", null, item.text),
-    h("span.item-meta", null, when + " · " + (item.paste_failed ? t("not_pasted") : tn("words", item.words))),
+    translated ? h("p.item-source", null, item.source_text) : null,
+    h("span.item-meta", null, [when, direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ")),
     h("div.item-actions", null,
       copyBtn,
+      copySource,
       iconButton("trash", t("delete"), async () => {
         try { await invoke("delete_history_item", { id: item.id }); } catch (e) { app.toastError(e); return; }
         onDelete?.();

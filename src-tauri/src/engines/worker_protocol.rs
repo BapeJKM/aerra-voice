@@ -42,6 +42,9 @@ pub fn run_local_worker(models: std::path::PathBuf, gpu: Option<i32>) -> io::Res
             local_model: request.model,
             language: request.language,
             dictionary: request.dictionary,
+            // The parent stops this process when the model has been idle too long; the worker
+            // itself must never drop the model on its own clock.
+            model_idle_minutes: 0,
             device: if gpu.is_some() {
                 Device::Gpu
             } else {

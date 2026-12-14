@@ -54,3 +54,15 @@ for the CPU worker build and the desktop test, then run:
 ```powershell
 cargo test --locked --release --features custom-protocol --manifest-path src-tauri/Cargo.toml --test local_recognition -- --ignored --nocapture
 ```
+
+## Migration and Phase 3 proposals
+
+The legacy single-key setting, numeric microphone index and compute type have no place in
+the new settings schema. The migration reader still accepts single-key settings, translates
+the modifier IDs, maps obsolete numeric microphone indices to the system default, and lets the
+new engine pick compute type. Remove these legacy readers only when the old Python settings
+format no longer needs to be imported.
+
+The old Python CUDA package and direct cloud providers are candidates for removal when
+retiring VoiceTyper. The legacy app and its settings for providers other than OpenRouter
+can continue to be used independently.

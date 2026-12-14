@@ -7,6 +7,7 @@ import { isLong, startCountdown } from "./eta.js";
 import { homePage } from "./pages/home.js";
 import { historyPage } from "./pages/history.js";
 import { dictionaryPage } from "./pages/dictionary.js";
+import { hotkeysPage } from "./pages/hotkeys.js";
 import { settingsPage } from "./pages/settings.js";
 
 import { usagePage } from "./pages/usage.js";
@@ -14,9 +15,10 @@ import { setupModels } from "./pages/setup.js";
 
 const pages = {
   home: { render: homePage, icon: "home", label: "nav_home" },
+  usage: { render: usagePage, icon: "usage", label: "nav_usage" },
   history: { render: historyPage, icon: "history", label: "nav_history" },
   dictionary: { render: dictionaryPage, icon: "book", label: "nav_dictionary" },
-  usage: { render: usagePage, icon: "usage", label: "nav_usage" },
+  hotkeys: { render: hotkeysPage, icon: "keyboard", label: "nav_hotkeys" },
   settings: { render: settingsPage, icon: "settings", label: "nav_settings" },
 };
 
@@ -134,6 +136,8 @@ function renderNav() {
 }
 
 function markNav() {
+  // Home shows the state in its own headline; the header repeats it only on other pages.
+  document.getElementById("state-chip").classList.toggle("on-home", current.name === "home");
   for (const a of document.querySelectorAll("#nav a")) {
     if (a.dataset.page === current.name) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
@@ -143,7 +147,8 @@ function markNav() {
 function renderState() {
   const s = app.status;
   const key = s.state === "idle" && !s.engine_ready ? "not_ready" : s.state;
-  document.getElementById("state-chip").dataset.state = key;
+  // Idle and ready says nothing: the header only speaks while something is happening.
+  document.getElementById("state-chip").dataset.state = app.loading && key === "idle" ? "loading" : key;
   document.getElementById("state-text").textContent =
     t(app.loading ? "loading_" + app.loading : "state_" + key) + (app.long && (!app.loading || app.long.short) && s.state === "transcribing" ? " · " + (app.loading ? app.long.short : app.long.text) : "")
     + (!app.loading && s.state === "recording" && s.locked ? " · " + t("pill_locked") : "");
@@ -151,6 +156,10 @@ function renderState() {
 
 function route(force = false) {
   const [name, sub] = (location.hash.slice(1) || "home").split("/");
+  if (name === "settings" && sub === "hotkey") {
+    location.replace("#hotkeys");
+    return;
+  }
   const page = Object.hasOwn(pages, name) ? name : "home";
   if (page === current.name && !force) {
     if (sub) document.getElementById(sub)?.scrollIntoView({ behavior: "smooth" });

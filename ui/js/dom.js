@@ -51,19 +51,31 @@ export function switchInput(checked, onchange, label) {
 /** Segmented radio group. options: [{ value, label }] */
 export function segmented(options, current, onchange, label) {
   const group = h("div.segmented", { role: "radiogroup", "aria-label": label });
+  // data-value is a string; compare as strings so numeric options (minutes) stay selectable.
+  const mark = (value) => {
+    for (const b of group.children) b.setAttribute("aria-checked", String(b.dataset.value === String(value)));
+  };
+  let selected = current;
   for (const o of options) {
     group.append(h("button", {
       type: "button",
       role: "radio",
-      "aria-checked": String(o.value === current),
-      onclick: () => {
-        for (const b of group.children) b.setAttribute("aria-checked", String(b === btnFor(o.value)));
-        onchange(o.value);
+      "data-value": String(o.value),
+      onclick: async () => {
+        if (o.value === selected) return;
+        const before = selected;
+        selected = o.value;
+        mark(selected);
+        // A rejected update (app.update resolves null) puts the previous choice back.
+        const result = await onchange(o.value);
+        if ((result === null || result === false) && selected === o.value) {
+          selected = before;
+          mark(selected);
+        }
       },
-      "data-value": o.value,
     }, o.label));
   }
-  const btnFor = (v) => [...group.children].find((b) => b.dataset.value === v);
+  mark(selected);
   return group;
 }
 

@@ -82,6 +82,14 @@ pub fn run() {
             commands::open_main_window,
             commands::check_update,
             commands::install_update,
+            commands::list_translate_languages,
+            commands::replace_with_translation,
+            commands::close_bubble,
+            commands::list_speech_models,
+            commands::set_default_voice,
+            commands::speak_text,
+            commands::quick_translate,
+            commands::close_quick,
         ])
         .build(tauri::generate_context!())
         .expect("Aerra Voice setup");

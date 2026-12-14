@@ -49,6 +49,26 @@ pub(crate) fn valid_editor_id(id: &str) -> bool {
         })
 }
 setting_enum!(OutputMode { Paste, Type });
+setting_enum!(DefaultVoice { Female, Male });
+setting_enum!(SpeechFormat { Mp3, Wav });
+impl Default for SpeechFormat {
+    fn default() -> Self { Self::Mp3 }
+}
+
+// Mirrors CUSTOM_MODEL_ID in the translator, including :free variants.
+pub(crate) fn translator_id(id: &str) -> bool {
+    static ID: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(||
+        regex::Regex::new(r"^[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]{1,120}$").unwrap());
+    ID.is_match(id)
+}
+
+pub(crate) fn speech_voice_id(id: &str) -> bool {
+    (1..=80).contains(&id.len()) && !id.trim().is_empty()
+        && id.bytes().all(|c| c.is_ascii_alphanumeric() || b"_ .:-".contains(&c))
+}
+
+setting_enum!(TranslateStyle { Normal, Chat, Raw });
+setting_enum!(Formality { Auto, Formal, Informal });
 setting_enum!(PillMode { OnDemand, Always });
 
 impl Provider {
@@ -91,6 +111,179 @@ pub struct Settings {
     pub pill_mode: PillMode,
     pub dictionary: Vec<String>,
     pub snippets: Vec<Snippet>,
+    #[serde(default)]
+    pub translate: Translate,
+    /// Minutes without dictation before the local model leaves memory; 0 = keep it loaded.
+    #[serde(default = "default_model_idle_minutes")]
+    pub model_idle_minutes: u32,
+}
+
+/// The local model's idle times the settings offer (0 = never unload).
+pub const MODEL_IDLE_CHOICES: [u32; 4] = [30, 120, 480, 0];
+
+fn default_model_idle_minutes() -> u32 {
+    30
+}
+
+impl Settings {
+    /// How long the local model may sit unused before it is unloaded.
+    pub fn model_idle_timeout(&self) -> std::time::Duration {
+        match self.model_idle_minutes {
+            0 => std::time::Duration::MAX,
+            m => std::time::Duration::from_secs(u64::from(m) * 60),
+        }
+    }
+}
+
+/// A pre-translation profile owns its dictation shortcut. Only conflicting
+/// translation defaults start disabled, never replace a saved shortcut.
+fn preserve_dictation(defaults: &Settings, saved: &mut Value) {
+    if saved.get("translate").is_some() {
+        return;
+    }
+    let Some(keys) = saved.pointer("/hotkey/keys").and_then(Value::as_array) else { return };
+    let keys: Vec<_> = keys.iter().filter_map(Value::as_str).collect();
+    if keys.is_empty() {
+        return;
+    }
+    let t = &defaults.translate;
+    let mut disabled = Map::new();
+    for (field, binding) in [
+        ("dictate_hotkey", t.dictate_hotkey.as_ref().map(|h| &h.keys)),
+        ("text_keys", t.text_keys.as_ref()),
+        ("show_keys", t.show_keys.as_ref()),
+        ("next_keys", t.next_keys.as_ref()),
+        ("quick_keys", t.quick_keys.as_ref()),
+    ] {
+        if let Some(combo) = binding {
+            if keys.iter().all(|key| combo.iter().any(|k| k.as_str() == *key))
+                || combo.iter().all(|k| keys.contains(&k.as_str()))
+            {
+                disabled.insert(field.into(), Value::Null);
+            }
+        }
+    }
+    if !disabled.is_empty() {
+        saved["translate"] = Value::Object(disabled);
+    }
+}
+
+/// A file saved before the quick-translate binding existed gets the default one, unless that
+/// default clashes with the user's own bindings: then it starts off instead of failing the file.
+fn without_conflicting_quick_keys(defaults: &Settings, saved: &mut Value) {
+    let missing = saved
+        .get("translate")
+        .and_then(Value::as_object)
+        .is_some_and(|t| !t.contains_key("quick_keys"));
+    if missing && defaults.apply(saved.clone()).is_none() {
+        saved["translate"]["quick_keys"] = Value::Null;
+    }
+}
+
+/// No real cap on favorites (any language list fits); the bound only stops a corrupt file.
+pub const MAX_FAVORITES: usize = 100;
+
+/// Translate mode (docs/superpowers/specs/2026-12-13-translate-mode-design.md).
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Translate {
+    pub favorites: Vec<String>,
+    pub target: String,
+    pub style: TranslateStyle,
+    pub formality: Formality,
+    pub dictate_hotkey: Option<DictateHotkey>,
+    pub text_keys: Option<Vec<String>>,
+    pub show_keys: Option<Vec<String>>,
+    pub next_keys: Option<Vec<String>>,
+    /// Opens the quick-translate window: type or paste, Enter translates.
+    #[serde(default = "default_quick_keys")]
+    pub quick_keys: Option<Vec<String>>,
+    /// Pinned or custom translation model; None lets the server pick (Terra).
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub speech_model: Option<String>,
+    #[serde(default)]
+    pub speech_voice: Option<String>,
+    #[serde(default)]
+    pub speech_format: SpeechFormat,
+    #[serde(default)]
+    pub default_voice: Option<DefaultVoice>,
+}
+
+fn default_quick_keys() -> Option<Vec<String>> {
+    Some(vec!["ctrl_l".into(), "alt_l".into(), "space".into()])
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DictateHotkey {
+    pub mode: HotkeyMode,
+    pub keys: Vec<String>,
+}
+
+impl Default for Translate {
+    fn default() -> Self {
+        let keys = |k: &[&str]| Some(k.iter().map(|s| (*s).to_owned()).collect());
+        Self {
+            favorites: vec!["English (US)".into(), "Russian".into()],
+            target: "English (US)".into(),
+            style: TranslateStyle::Chat,
+            formality: Formality::Auto,
+            // macOS dictates with Right Option already; the user picks another key there.
+            dictate_hotkey: (!cfg!(target_os = "macos")).then(|| DictateHotkey {
+                mode: HotkeyMode::Ptt,
+                keys: vec!["alt_r".into()],
+            }),
+            // Reading the selection is Windows-only for now.
+            text_keys: keys(&["ctrl_l", "alt_l", "t"]).filter(|_| cfg!(windows)),
+            show_keys: keys(&["ctrl_l", "alt_l", "y"]).filter(|_| cfg!(windows)),
+            next_keys: keys(&["ctrl_l", "alt_l", "l"]),
+            quick_keys: default_quick_keys(),
+            model: None,
+            speech_model: None,
+            speech_voice: None,
+            speech_format: SpeechFormat::Mp3,
+            default_voice: None,
+        }
+    }
+}
+
+impl Translate {
+    /// Every combo valid, and no combo (including dictation's) equal to or inside another.
+    fn is_valid(&self, dictation: &[String]) -> bool {
+        let favorites_ok = (1..=MAX_FAVORITES).contains(&self.favorites.len())
+            && self.favorites.iter().all(|f| !f.trim().is_empty() && f.len() <= 64)
+            && self.favorites.iter().collect::<HashSet<_>>().len() == self.favorites.len()
+            && self.favorites.contains(&self.target);
+        let combos: Vec<&[String]> = [Some(dictation)]
+            .into_iter()
+            .chain([
+                self.dictate_hotkey.as_ref().map(|h| h.keys.as_slice()),
+                self.text_keys.as_deref(),
+                self.show_keys.as_deref(),
+                self.next_keys.as_deref(),
+                self.quick_keys.as_deref(),
+            ])
+            .flatten()
+            .collect();
+        let combo_ok = |keys: &[String]| {
+            (1..=3).contains(&keys.len())
+                && keys.iter().all(|k| is_key_id(k))
+                && keys.iter().collect::<HashSet<_>>().len() == keys.len()
+        };
+        let sets: Vec<HashSet<&String>> = combos.iter().map(|c| c.iter().collect()).collect();
+        let disjoint = sets.iter().enumerate().all(|(i, a)| {
+            sets.iter().enumerate().all(|(j, b)| i == j || !a.is_subset(b))
+        });
+        let model_ok = self
+            .model
+            .as_deref()
+            .is_none_or(crate::translate::valid_model)
+            && self.speech_model.as_deref().is_none_or(translator_id)
+            && self.speech_voice.as_deref().is_none_or(|id| self.speech_model.is_some() && speech_voice_id(id));
+        favorites_ok && combos.iter().all(|c| combo_ok(c)) && disjoint && model_ok
+    }
 }
 
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
@@ -182,9 +375,11 @@ impl Default for Settings {
             },
             autostart: false,
             pill_mode: PillMode::OnDemand,
+            model_idle_minutes: default_model_idle_minutes(),
             dictionary: ["Aerra", "Tauri", "New York", "OpenRouter"]
                 .map(str::to_owned)
                 .into(),
+            translate: Translate::default(),
             snippets: vec![
                 Snippet {
                     trigger: "мой имейл".into(),
@@ -202,6 +397,13 @@ impl Default for Settings {
 impl Settings {
     fn apply(&self, patch: Value) -> Option<Self> {
         let mut merged = serde_json::to_value(self).ok()?;
+        // A provider voice and audio format belong to one model only.
+        if let Some(model) = patch.pointer("/translate/speech_model") {
+            if model != &merged["translate"]["speech_model"] {
+                merged["translate"]["speech_voice"] = Value::Null;
+                merged["translate"]["speech_format"] = Value::from("mp3");
+            }
+        }
         merge(&mut merged, patch);
         let candidate: Self = serde_json::from_value(merged).ok()?;
         candidate.is_valid().then_some(candidate)
@@ -214,6 +416,7 @@ impl Settings {
     fn is_valid(&self) -> bool {
         let keys = &self.hotkey.keys;
         (1..=3).contains(&keys.len())
+            && MODEL_IDLE_CHOICES.contains(&self.model_idle_minutes)
             && keys.iter().all(|key| is_key_id(key))
             && is_key_id(&self.hotkey.lock_key)
             && !keys.contains(&self.hotkey.lock_key)
@@ -237,6 +440,7 @@ impl Settings {
                 .as_deref()
                 .is_none_or(crate::models::editor)
             && valid_editor_id(&self.cloud_model)
+            && self.translate.is_valid(keys)
             && self
                 .microphone
                 .as_ref()
@@ -331,7 +535,11 @@ impl SettingsStore {
         let mut recovered = false;
         match fs::read(&path) {
             Ok(data) => {
-                let raw = serde_json::from_slice::<Value>(&data).ok();
+                let mut raw = serde_json::from_slice::<Value>(&data).ok();
+                if let Some(v) = raw.as_mut() {
+                    without_conflicting_quick_keys(&settings, v);
+                    preserve_dictation(&settings, v);
+                }
                 if let Some(saved) = raw.as_ref().and_then(|v| settings.apply(v.clone())) {
                     settings = saved;
                     if raw
@@ -347,7 +555,9 @@ impl SettingsStore {
                     atomic_write(&backup, |file| file.write_all(&data))?;
                     if let Some(Value::Object(fields)) = raw {
                         for (name, value) in fields {
-                            if let Some(next) = settings.apply(serde_json::json!({(name):value})) {
+                            let mut patch = serde_json::json!({(name):value});
+                            preserve_dictation(&settings, &mut patch);
+                            if let Some(next) = settings.apply(patch) {
                                 settings = next;
                             }
                         }
@@ -521,7 +731,11 @@ fn migrate(legacy: &Map<String, Value>) -> (Settings, BTreeMap<String, Vec<Strin
             }
             _ => {}
         }
-        if let Some(next) = settings.apply(Value::Object(Map::from_iter([(field, value)]))) {
+        let mut patch = Value::Object(Map::from_iter([(field, value)]));
+        if patch.get("hotkey").is_some() {
+            preserve_dictation(&settings, &mut patch);
+        }
+        if let Some(next) = settings.apply(patch) {
             settings = next;
         }
     }
@@ -573,4 +787,138 @@ fn editor_preferences_survive_old_settings_and_reset() {
             .unwrap(),
         defaults
     );
+}
+
+#[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+#[test]
+fn old_settings_file_gets_translate_defaults() {
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old.as_object_mut().unwrap().remove("translate");
+    let s: Settings = serde_json::from_value(old).unwrap();
+    assert_eq!(s.translate.favorites, ["English (US)", "Russian"]);
+    assert_eq!(s.translate.target, "English (US)");
+    assert_eq!(s.translate.style, TranslateStyle::Chat);
+    assert_eq!(s.translate.formality, Formality::Auto);
+    assert_eq!(s.translate.text_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".into(), "t".into()][..]));
+    assert_eq!(s.translate.show_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".into(), "y".into()][..]));
+    assert!(s.is_valid());
+}
+
+#[test]
+fn target_must_be_a_favorite() {
+    let s = Settings::default();
+    assert!(s.apply(serde_json::json!({"translate":{"target":"German"}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"target":"Russian"}})).is_some());
+}
+
+#[test]
+fn old_dictation_wins_over_new_translation_defaults() {
+    let defaults = Settings::default();
+    let mut saved = serde_json::json!({"hotkey":{"keys":["ctrl_l","alt_l","space"]}});
+    preserve_dictation(&defaults, &mut saved);
+    let next = defaults.apply(saved).unwrap();
+    assert_eq!(next.hotkey.keys, ["ctrl_l","alt_l","space"]);
+    assert!(next.translate.quick_keys.is_none());
+    assert_eq!(next.translate.next_keys, defaults.translate.next_keys);
+}
+
+#[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+#[test]
+fn quick_keys_default_and_conflicts() {
+    let s = Settings::default();
+    assert_eq!(s.translate.quick_keys.as_deref(), Some(&["ctrl_l".to_owned(), "alt_l".to_owned(), "space".to_owned()][..]));
+    // An old file without the field gets the default binding.
+    let mut old = serde_json::to_value(&s).unwrap();
+    old["translate"].as_object_mut().unwrap().remove("quick_keys");
+    let back: Settings = serde_json::from_value(old).unwrap();
+    assert!(back.translate.quick_keys.is_some());
+    // An old file whose own binding clashes with the new default keeps its bindings, quick off.
+    let mut clash = serde_json::to_value(&s).unwrap();
+    clash["translate"].as_object_mut().unwrap().remove("quick_keys");
+    clash["translate"]["next_keys"] = serde_json::json!(["ctrl_l", "alt_l", "space"]);
+    without_conflicting_quick_keys(&s, &mut clash);
+    let kept = s.apply(clash).unwrap();
+    assert_eq!(kept.translate.next_keys.as_deref().map(|k| k.len()), Some(3));
+    assert!(kept.translate.quick_keys.is_none());
+    // The same combo as another binding is refused; turning it off is fine.
+    assert!(s.apply(serde_json::json!({"translate":{"quick_keys":["ctrl_l","alt_l","t"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"quick_keys":null}})).is_some());
+}
+
+#[test]
+fn model_idle_minutes_takes_the_offered_choices_only() {
+    let s = Settings::default();
+    assert_eq!(s.model_idle_minutes, 30);
+    assert!(s.apply(serde_json::json!({"model_idle_minutes": 0})).is_some_and(|s| s.model_idle_timeout() == std::time::Duration::MAX));
+    assert!(s.apply(serde_json::json!({"model_idle_minutes": 120})).is_some());
+    assert!(s.apply(serde_json::json!({"model_idle_minutes": 7})).is_none());
+}
+
+#[test]
+fn favorites_at_least_one_and_unique() {
+    let s = Settings::default();
+    let set = |f: Value| s.apply(serde_json::json!({"translate":{"favorites":f,"target":"English (US)"}}));
+    assert!(set(serde_json::json!([])).is_none());
+    assert!(set(serde_json::json!(["English (US)"])).is_some());
+    assert!(set(serde_json::json!(["English (US)","Russian","German","French","Polish"])).is_some());
+    assert!(set(serde_json::json!(["English (US)","Russian","German","French","Polish","Czech"])).is_some());
+    let too_many: Vec<String> = (0..=MAX_FAVORITES).map(|i| format!("L{i}")).collect();
+    assert!(s.apply(serde_json::json!({"translate":{"favorites":too_many,"target":"L0"}})).is_none());
+    assert!(set(serde_json::json!(["English (US)","English (US)"])).is_none());
+    assert!(set(serde_json::json!(["English (US)","  "])).is_none());
+}
+
+#[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+#[test]
+fn bindings_distinct_and_not_subsets() {
+    let s = Settings::default();
+    // Same as the dictation hotkey.
+    assert!(s.apply(serde_json::json!({"translate":{"text_keys":["ctrl_r"]}})).is_none());
+    // A subset of another binding.
+    assert!(s.apply(serde_json::json!({"translate":{"next_keys":["ctrl_l","alt_l"]}})).is_none());
+    // Dictation with translation must not contain the dictation key.
+    assert!(s.apply(serde_json::json!({"translate":{"dictate_hotkey":{"mode":"ptt","keys":["ctrl_r","shift_r"]}}})).is_none());
+    // Turning a binding off is valid.
+    assert!(s.apply(serde_json::json!({"translate":{"show_keys":null,"dictate_hotkey":null}})).is_some());
+    // Invalid key ids and too many keys.
+    assert!(s.apply(serde_json::json!({"translate":{"text_keys":["ctrl_l","nope"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"text_keys":["ctrl_l","alt_l","shift_l","t"]}})).is_none());
+}
+
+#[test]
+fn next_language_updates_target_and_label() {
+    let s = Settings::default();
+    let next = s.apply(crate::translate::next_language_patch(&s.translate)).unwrap();
+    assert_eq!(next.translate.target, "Russian");
+    assert_eq!(crate::translate::short_label(&next.translate), "RU · Chat");
+    let back = next.apply(crate::translate::next_language_patch(&next.translate)).unwrap();
+    assert_eq!(back.translate.target, "English (US)");
+}
+
+#[test]
+fn translation_and_speech_models_follow_the_web_contract() {
+    use serde_json::json;
+    let s = Settings::default();
+    let sol = s.apply(json!({"translate": {"model": "@preset/gpt-sol-latest"}})).unwrap();
+    assert_eq!(sol.translate.model.as_deref(), Some("@preset/gpt-sol-latest"));
+    assert!(sol.apply(json!({"translate": {"model": null}})).unwrap().translate.model.is_none());
+    for id in ["a/b", "author/model.V2:free", "a/m~1"] {
+        assert!(s.apply(json!({"translate":{"model":id}})).is_some());
+    }
+    for id in ["bad", "a/b/c", "@preset/other", "x/ ", "x/", "X/m", &format!("a/{}", "m".repeat(121))] {
+        assert!(s.apply(json!({"translate":{"model":id}})).is_none());
+        assert!(s.apply(json!({"translate":{"speech_model":id}})).is_none());
+    }
+    let voice = s.apply(json!({"translate":{"speech_model":"a/b","speech_voice":"V.1","speech_format":"wav"}})).unwrap();
+    let next = voice.apply(json!({"translate":{"speech_model":"a/c"}})).unwrap();
+    assert!(next.translate.speech_voice.is_none());
+    assert_eq!(next.translate.speech_format, SpeechFormat::Mp3);
+    for patch in [json!({"speech_voice":"bad!"}), json!({"speech_format":"pcm"}), json!({"default_voice":"other"})] {
+        assert!(voice.apply(json!({"translate":patch})).is_none());
+    }
+    let mut legacy = serde_json::to_value(&s).unwrap();
+    for key in ["speech_voice","speech_model","speech_format","default_voice"] {
+        legacy["translate"].as_object_mut().unwrap().remove(key);
+    }
+    assert_eq!(serde_json::from_value::<Settings>(legacy).unwrap().translate, s.translate);
 }

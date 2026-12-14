@@ -32,6 +32,32 @@ let errorTimer = 0;
 const loadingText = document.createElement("span");
 loadingText.className = "loading-text";
 let stage = null;
+let translateKey = null;
+let noticeTimer = 0;
+const notice = document.getElementById("notice");
+const errText = document.getElementById("err-text");
+const trWord = document.getElementById("tr-word");
+const trTarget = document.getElementById("tr-target");
+/** Translate errors the user can act on; shown as text, not just the red icon. */
+const INFO_ERRORS = new Set(["select_text_first", "translate_same_language"]);
+
+/** The translate target or tone changed: show the new label (e.g. "RU · Chat") for 1.2 s. */
+async function onTranslate(s) {
+  const tr = s.translate;
+  const tone = tr?.style === "raw" && tr.model === "@preset/gpt-luna" ? "chat" : tr?.style;
+  const key = tr ? tr.target + "|" + tone : null;
+  const changed = translateKey !== null && key !== translateKey;
+  translateKey = key;
+  if (!changed || state !== "idle") return;
+  const status = await invoke("get_status").catch(() => null);
+  if (!status?.translate_label) return;
+  notice.textContent = status.translate_label;
+  label.textContent = status.translate_label;
+  pill.dataset.state = "notice";
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { if (state === "idle") show("idle"); }, 1200);
+}
+
 function showLoading(next) {
   stage = next;
   pill.toggleAttribute("data-loading", !!stage);
@@ -61,11 +87,30 @@ function show(next, payload = {}) {
     return;
   }
   let view = next;
+  let spoken = t("state_" + next);
   if (next === "idle") view = pillMode === "always" ? "idle" : "hidden";
-  if (next === "error") errorTimer = setTimeout(() => show("idle"), 1800);
+  if (next === "transcribing" && payload.activity === "translate") {
+    view = "translating";
+    const target = (payload.translate_label || "").split(" · ")[0];
+    trWord.textContent = t("pill_translating");
+    trTarget.textContent = target;
+    spoken = t("pill_translating") + (target ? " " + target : "");
+  }
+  pill.removeAttribute("data-msg");
+  pill.removeAttribute("data-info");
+  if (next === "error") {
+    const key = "pill_err_" + payload.error_key;
+    const msg = payload.error_key && t(key) !== key ? t(key) : "";
+    errText.textContent = msg;
+    pill.toggleAttribute("data-msg", !!msg);
+    pill.toggleAttribute("data-info", INFO_ERRORS.has(payload.error_key));
+    if (msg) spoken = msg;
+    // The backend returns to idle after hold_ms; this is only a fallback.
+    errorTimer = setTimeout(() => show("idle"), (payload.hold_ms || 1800) + 400);
+  }
   if (next !== "recording") levels.fill(0);
   pill.dataset.state = view;
-  label.textContent = view === "hidden" ? "" : t("state_" + next) + (locked ? ", " + t("pill_locked") : "");
+  label.textContent = view === "hidden" ? "" : spoken + (locked ? ", " + t("pill_locked") : "");
 }
 
 function setLocked(on) {
@@ -115,6 +160,7 @@ async function start() {
   events.on("state_changed", (payload) => show(payload.state, payload));
   events.on("mic_level", ({ level }) => onLevel(level));
   events.on("settings_changed", ({ settings: s }) => {
+    onTranslate(s);
     setLanguage(s.ui_language);
     pillMode = s.pill_mode;
     labelButtons(s.hotkey);
@@ -132,6 +178,7 @@ async function start() {
   setLanguage(settings.ui_language);
   pillMode = settings.pill_mode;
   labelButtons(settings.hotkey);
+  onTranslate(settings);
   show(status.state, { locked: status.locked });
   events.flush();
 
@@ -143,6 +190,20 @@ async function start() {
 
 /** Mock only: cycle through the states so the pill can be checked without a backend. */
 function demo() {
+  if (new URLSearchParams(location.search).get("demo") === "translate") {
+    // Show each view directly: translating, a too-long error, translating, a hint.
+    const views = [
+      ["transcribing", { activity: "translate", translate_label: "EN · Chat" }, 2200],
+      ["error", { error_key: "translate_too_long", hold_ms: 3500 }, 3500],
+      ["transcribing", { activity: "translate", translate_label: "RU · Raw" }, 2200],
+      ["error", { error_key: "select_text_first", hold_ms: 3500 }, 3500],
+      ["error", { error_key: "request_rejected", hold_ms: 1800 }, 1800],
+    ];
+    let i = 0;
+    const next = () => { const [st, p, wait] = views[i++ % views.length]; show(st, p); setTimeout(next, wait); };
+    next();
+    return;
+  }
   const long = new URLSearchParams(location.search).get("demo") === "long";
   const steps = long
     ? [["start_dictation", 9000], ["stop_dictation", 6500], [null, 900]]

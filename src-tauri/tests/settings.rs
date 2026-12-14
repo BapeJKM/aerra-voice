@@ -85,6 +85,7 @@ fn migrates_legacy_shapes_and_scrubs_secrets_after_storing_them() {
         json!({"enabled": true, "model": "~openai/gpt-luna-latest", "local_model": null, "prompt":null})
     );
     assert_eq!(settings["hotkey"]["keys"], json!(["alt_r"]));
+    assert!(settings["translate"]["dictate_hotkey"].is_null());
     assert_eq!(
         settings["gain"],
         json!({"mode": "manual", "manual_db": 0.0})
@@ -117,6 +118,17 @@ fn damaged_settings_keep_original_and_valid_fields() {
             .starts_with("settings-recovery-")
             && fs::read_to_string(e.path()).unwrap() == data));
     }
+}
+
+#[test]
+fn damaged_pre_translation_profile_keeps_its_dictation_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = json!({"hotkey":{"keys":["alt_r"]},"theme":"bad"});
+    fs::write(dir.path().join("settings.json"), data.to_string()).unwrap();
+    let store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    assert!(store.recovered);
+    assert_eq!(store.get().hotkey.keys, ["alt_r"]);
+    assert!(store.get().translate.dictate_hotkey.is_none());
 }
 
 #[test]

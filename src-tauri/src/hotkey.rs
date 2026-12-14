@@ -12,6 +12,27 @@ pub enum Action {
     Release,
     Toggle,
     Cancel,
+    /// Dictation with translation started (push-to-talk press).
+    TranslatePress,
+    /// Dictation with translation toggled (toggle mode).
+    TranslateToggle,
+    /// "Translate": replace or popup, decided by the app.
+    TranslateText,
+    /// "Show translation": popup only.
+    ShowTranslation,
+    NextLanguage,
+    /// Opens the quick-translate window.
+    QuickTranslate,
+}
+
+/// The translate-mode bindings next to the dictation hotkey.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Extra {
+    Dictate,
+    Text,
+    Show,
+    Next,
+    Quick,
 }
 
 fn special_keys() -> &'static [(u32, &'static str, &'static str)] {
@@ -97,6 +118,10 @@ struct KeyState {
     blocked_until_release: bool,
 }
 
+fn modifier(vk: &u32) -> bool {
+    matches!(*vk, 0xa0..=0xa5 | 0x5b | 0x5c)
+}
+
 impl KeyState {
     fn new(hotkey: &Hotkey) -> Self {
         Self {
@@ -135,6 +160,14 @@ impl KeyState {
                 return decision;
             }
             if first && !before && self.satisfied() && !self.blocked_until_release {
+                // A shortcut with a regular key must start on that key, never when
+                // a modifier joins a paste or a letter that is already down.
+                if (modifier(&code) && !self.target.iter().all(modifier))
+                    || self.down.difference(&self.target).any(|&vk| vk != ESC)
+                {
+                    self.blocked_until_release = true;
+                    return decision;
+                }
                 self.suppressed.insert(code);
                 decision.mask_menu = self.target.iter().any(|key| {
                     *key != code
@@ -179,10 +212,11 @@ mod platform_hook {
         System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
         UI::{
             Input::KeyboardAndMouse::{
-                SendInput, INPUT, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
+                GetAsyncKeyState, GetKeyboardLayout, SendInput, VkKeyScanExW, INPUT, INPUT_KEYBOARD, KEYBDINPUT,
+                KEYEVENTF_KEYUP,
             },
             WindowsAndMessaging::{
-                CallNextHookEx, GetMessageW, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
+                CallNextHookEx, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, PeekMessageW, PostThreadMessageW, SetWindowsHookExW,
                 UnhookWindowsHookEx, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_NOREMOVE,
                 WH_KEYBOARD_LL, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
             },
@@ -200,6 +234,7 @@ mod platform_hook {
 
     enum Control {
         Configure(Hotkey),
+        ConfigureTranslate(crate::settings::Translate),
         #[cfg(windows)]
         BeginTyping,
         Capture(u64, mpsc::Sender<Captured>),
@@ -223,11 +258,45 @@ mod platform_hook {
         latest: u64,
         capture: Option<ActiveCapture>,
         captured_down: BTreeSet<u32>,
+        translate: Vec<(Extra, KeyState)>,
     }
 
     #[cfg(windows)]
     thread_local! {
         static HOOK: RefCell<Option<HookState>> = const { RefCell::new(None) };
+        /// Right Alt went down as AltGr: its key-up must pass through too.
+        static ALTGR_DOWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Right Alt is held: the pass-through decision is made once, on the first down, so the
+        /// hook state never sees half a press when focus moves during auto-repeat.
+        static RALT_HELD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Keyboard layout (HKL) -> whether it types characters with AltGr. Layouts rarely change.
+        static ALTGR_LAYOUTS: RefCell<std::collections::HashMap<usize, bool>> = RefCell::new(std::collections::HashMap::new());
+    }
+
+    #[cfg(any(windows, test))]
+    const VK_RMENU: u32 = 0xa5;
+
+    /// True when the focused window's layout uses Right Alt as AltGr (German @, Polish ą, French €).
+    /// Then Right Alt is never a hotkey there: swallowing it would break those characters.
+    #[cfg(windows)]
+    fn altgr_layout_active() -> bool {
+        let layout = unsafe {
+            let window = GetForegroundWindow();
+            let thread = GetWindowThreadProcessId(window, null_mut());
+            GetKeyboardLayout(thread)
+        } as usize;
+        ALTGR_LAYOUTS.with_borrow_mut(|cache| {
+            *cache.entry(layout).or_insert_with(|| {
+                "@€\\{}[]|~#ąęłśćńźżčřšžőűßäöü".chars().any(|ch| {
+                    let mut buf = [0u16; 2];
+                    ch.encode_utf16(&mut buf).iter().any(|&unit| {
+                        let scan = unsafe { VkKeyScanExW(unit, layout as _) };
+                        // High byte: 2 = Ctrl, 4 = Alt; both together is AltGr.
+                        scan != -1 && (scan >> 8) & 6 == 6
+                    })
+                })
+            })
+        })
     }
 
     #[cfg(windows)]
@@ -253,6 +322,7 @@ mod platform_hook {
                         latest: 0,
                         capture: None,
                         captured_down: BTreeSet::new(),
+                        translate: Vec::new(),
                     });
                 });
                 // This thread owns the Windows message queue and the hook for its entire life.
@@ -276,7 +346,7 @@ mod platform_hook {
                                 if matches!(command, Control::BeginTyping) {
                                     let modifiers = HOOK.with_borrow(|slot| {
                                         slot.as_ref()
-                                            .filter(|s| s.capture.is_none() && s.keys.satisfied())
+                                            .filter(|s| s.capture.is_none() && s.keys.satisfied() && !s.keys.blocked_until_release)
                                             .map(|s| s.keys.forwarded_modifiers())
                                             .unwrap_or_default()
                                     });
@@ -342,6 +412,13 @@ mod platform_hook {
             self.control(Control::Configure(hotkey))
         }
 
+        pub fn configure_translate(
+            &self,
+            translate: &crate::settings::Translate,
+        ) -> Result<(), &'static str> {
+            self.control(Control::ConfigureTranslate(translate.clone()))
+        }
+
         pub fn capture(&self, ticket: u64) -> Result<mpsc::Receiver<Captured>, &'static str> {
             let (reply, result) = mpsc::channel();
             self.control(Control::Capture(ticket, reply))?;
@@ -370,8 +447,56 @@ mod platform_hook {
     #[cfg(target_os = "macos")]
     include!("mac/hotkey.rs");
     impl HookState {
+        /// Rebuild the translate bindings. Keys already held stay blocked until released.
+        fn set_translate(&mut self, t: &crate::settings::Translate) {
+            let mut old = std::mem::take(&mut self.translate);
+            // Keys we swallowed on the way down must also be swallowed on the way up.
+            let held: BTreeSet<u32> = old.iter().flat_map(|(_, k)| k.suppressed.iter().copied()).collect();
+            let down = self.keys.down.clone();
+            let mut combo = |extra: Extra, mode, keys: &[String]| {
+                let fresh = KeyState::new(&Hotkey {
+                    mode,
+                    keys: keys.to_vec(),
+                    lock_key: String::new(),
+                });
+                // An unchanged binding keeps its state (Ctrl+Alt+L rebuilds while L is down).
+                if let Some(i) = old
+                    .iter()
+                    .position(|(e, k)| *e == extra && k.target == fresh.target && k.mode == fresh.mode)
+                {
+                    return old.remove(i).1;
+                }
+                let mut state = fresh;
+                state.down = down.clone();
+                state.suppressed = held.intersection(&down).copied().collect();
+                state.blocked_until_release = state.satisfied();
+                state
+            };
+            let mut list = Vec::new();
+            if let Some(h) = &t.dictate_hotkey {
+                list.push((Extra::Dictate, combo(Extra::Dictate, h.mode, &h.keys)));
+            }
+            for (extra, keys) in [
+                (Extra::Text, &t.text_keys),
+                (Extra::Show, &t.show_keys),
+                (Extra::Next, &t.next_keys),
+                (Extra::Quick, &t.quick_keys),
+            ] {
+                if let Some(keys) = keys {
+                    // Toggle mode fires once per full press and never on release.
+                    list.push((extra, combo(extra, HotkeyMode::Toggle, keys)));
+                }
+            }
+            // A held push-to-talk translate dictation whose binding went away must still stop.
+            if old.iter().any(|(e, k)| *e == Extra::Dictate && k.mode == HotkeyMode::Ptt && k.satisfied() && !k.blocked_until_release) {
+                let _ = self.actions.send(Action::Release);
+            }
+            self.translate = list;
+        }
+
         fn control(&mut self, command: Control) {
             match command {
+                Control::ConfigureTranslate(t) => self.set_translate(&t),
                 #[cfg(windows)]
                 Control::BeginTyping => unreachable!("handled outside the hook borrow"),
                 Control::Configure(config) => {
@@ -425,6 +550,86 @@ mod platform_hook {
                         }
                         self.keys.blocked_until_release = self.keys.satisfied();
                         let _ = capture.reply.send(Captured::Cancelled);
+                    }
+                }
+            }
+        }
+
+        /// Forget keys whose release the hook never saw. Windows can drop a key-up for a low-level
+        /// hook (an elevated window had focus, or the hook ran late), and a "held" Ctrl that is up
+        /// turns Shift+T into Ctrl+Shift+T. Before each new press every remembered key is checked
+        /// against the real keyboard state and released here if it is up. Keys this hook
+        /// swallowed never reach that state, and keys of a combo that is in use stay as they are
+        /// (typing may have released a forwarded modifier on purpose).
+        #[cfg(any(windows, test))]
+        fn release_stale(&mut self, current: u32, is_down: impl Fn(u32) -> bool) {
+            if self.capture.is_some() {
+                return;
+            }
+            let mut keep: BTreeSet<u32> = self.captured_down.clone();
+            keep.insert(current);
+            for state in std::iter::once(&self.keys).chain(self.translate.iter().map(|(_, k)| k)) {
+                keep.extend(state.suppressed.iter().copied());
+            }
+            // Only BeginTyping for primary dictation can synthesize modifier
+            // releases. A quick-window toggle must never keep Shift alive for V.
+            if self.keys.mode == HotkeyMode::Ptt && self.keys.satisfied() && !self.keys.blocked_until_release {
+                keep.extend(self.keys.forwarded_modifiers());
+            }
+            let stale: Vec<u32> = self
+                .keys
+                .down
+                .iter()
+                .chain(self.translate.iter().flat_map(|(_, k)| k.down.iter()))
+                .copied()
+                .filter(|code| !keep.contains(code))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .filter(|&code| !is_down(code))
+                .collect();
+            for code in stale {
+                self.event(code, false);
+            }
+
+            // Swallowed keys have no Windows down state. Once the modifiers have
+            // gone up, a fresh chord must not inherit a missed trigger release.
+            // Keep suppression for a late up, and never re-arm during auto-repeat.
+            if modifier(&current) {
+                if !self.keys.down.contains(&current) {
+                    let expired: BTreeSet<_> = std::iter::once(&self.keys)
+                        .chain(self.translate.iter().map(|(_, keys)| keys))
+                        .filter(|keys| keys.target.contains(&current))
+                        .flat_map(|keys| keys.suppressed.intersection(&keys.target))
+                        .filter(|vk| !modifier(vk))
+                        .copied()
+                        .collect();
+                    if !expired.is_empty() {
+                        for keys in std::iter::once(&mut self.keys)
+                            .chain(self.translate.iter_mut().map(|(_, keys)| keys))
+                        {
+                            keys.down.retain(|key| !expired.contains(key));
+                        }
+                    }
+                }
+                return;
+            }
+
+            // The AltGr path deliberately bypasses the hook, including its
+            // synthetic Ctrl. Never reconstruct those as shortcut modifiers.
+            #[cfg(windows)]
+            if ALTGR_DOWN.get() {
+                return;
+            }
+            // Reconcile missing modifier downs for the current trigger only.
+            // Include extra modifiers so a different chord cannot match.
+            for keys in std::iter::once(&mut self.keys)
+                .chain(self.translate.iter_mut().map(|(_, keys)| keys))
+            {
+                if keys.target.contains(&current) && !keys.down.contains(&current) {
+                    for vk in (0xa0..=0xa5).chain([0x5b, 0x5c]) {
+                        if !keys.down.contains(&vk) && !keep.contains(&vk) && is_down(vk) {
+                            keys.down.insert(vk);
+                        }
                     }
                 }
             }
@@ -498,7 +703,11 @@ mod platform_hook {
             }
             // A captured modifier can still be held when a new combo starts.
             // Process its release even though Windows must not see it.
-            let held = self.keys.satisfied();
+            let held = (self.keys.satisfied() && !self.keys.blocked_until_release)
+                || self
+                    .translate
+                    .iter()
+                    .any(|(extra, keys)| *extra == Extra::Dictate && keys.satisfied() && !keys.blocked_until_release);
             let available = self.lock_available.load(Ordering::Acquire);
             let lock_press = down
                 && Some(key) == self.keys.lock_key
@@ -517,8 +726,324 @@ mod platform_hook {
             if let Some(action) = decision.action {
                 let _ = self.actions.send(action);
             }
+            // Esc belongs to the dictation state above: one Cancel, never one per binding.
+            if key != ESC && !lock_press {
+                for (extra, keys) in &mut self.translate {
+                    let d = keys.event(key, down);
+                    decision.suppress |= d.suppress;
+                    decision.mask_menu |= d.mask_menu;
+                    let action = match (*extra, d.action) {
+                        (Extra::Dictate, Some(Action::Press)) => Some(Action::TranslatePress),
+                        (Extra::Dictate, Some(Action::Toggle)) => Some(Action::TranslateToggle),
+                        (Extra::Dictate, Some(Action::Release)) => Some(Action::Release),
+                        (Extra::Text, Some(Action::Toggle)) => Some(Action::TranslateText),
+                        (Extra::Show, Some(Action::Toggle)) => Some(Action::ShowTranslation),
+                        (Extra::Next, Some(Action::Toggle)) => Some(Action::NextLanguage),
+                        (Extra::Quick, Some(Action::Toggle)) => Some(Action::QuickTranslate),
+                        _ => None,
+                    };
+                    if let Some(action) = action {
+                        let _ = self.actions.send(action);
+                    }
+                }
+            }
             decision
         }
+    }
+
+    #[cfg(test)]
+    fn translate_hook() -> (HookState, mpsc::Receiver<Action>) {
+        let (actions, events) = mpsc::channel();
+        let mut hook = HookState {
+            lock_available: Arc::default(),
+            keys: KeyState::new(&Hotkey {
+                lock_key: "up".into(),
+                mode: HotkeyMode::Ptt,
+                keys: vec!["ctrl_r".into()],
+            }),
+            actions,
+            latest: 0,
+            capture: None,
+            captured_down: BTreeSet::new(),
+            translate: Vec::new(),
+        };
+        hook.set_translate(&crate::settings::Translate::default());
+        (hook, events)
+    }
+
+    #[test]
+    fn quick_opens_on_first_press_after_a_lost_trigger_release() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        hook.set_translate(&t);
+        let (ctrl, shift, key) = (0xa2, 0xa0, 0x54);
+        for round in 0..3 {
+            if round != 1 {
+                hook.release_stale(ctrl, |_| false);
+                hook.event(ctrl, true);
+            }
+            hook.release_stale(shift, |k| k == ctrl);
+            hook.event(shift, true);
+            for _ in 0..3 {
+                hook.release_stale(key, |k| k == ctrl || k == shift);
+                assert!(hook.event(key, true).suppress);
+            }
+            assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::QuickTranslate]);
+            // T-up was missed. Retry with Ctrl held, then with both released.
+            hook.event(shift, false);
+            if round != 0 {
+                hook.event(ctrl, false);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn altgr_and_extra_modifiers_do_not_reconstruct_a_shortcut() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.dictate_hotkey = None;
+        t.quick_keys = Some(vec!["alt_r".into(), "q".into()]);
+        hook.set_translate(&t);
+        ALTGR_DOWN.set(true);
+        hook.release_stale(0x51, |k| k == VK_RMENU);
+        ALTGR_DOWN.set(false);
+        assert!(!hook.event(0x51, true).suppress);
+        hook.event(0x51, false);
+        hook.release_stale(0x51, |k| k == VK_RMENU || k == 0xa0);
+        assert!(!hook.event(0x51, true).suppress);
+        assert!(events.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn quick_recovers_a_missing_modifier_down_without_starting_other_actions() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        hook.set_translate(&t);
+        let (ctrl, shift, key) = (0xa2, 0xa0, 0x54);
+        hook.event(ctrl, true);
+        hook.release_stale(key, |k| k == ctrl || k == shift);
+        assert!(hook.event(key, true).suppress);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::QuickTranslate]);
+    }
+
+    #[test]
+    fn paste_never_starts_translation_from_a_late_or_stale_shift() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        t.dictate_hotkey = Some(crate::settings::DictateHotkey {
+            mode: HotkeyMode::Ptt,
+            keys: vec!["ctrl_l".into(), "shift_l".into(), "v".into()],
+        });
+        hook.set_translate(&t);
+        let (ctrl, shift, v, quick) = (0xa2, 0xa0, 0x56, 0x54);
+        for key in [ctrl, shift, quick] {
+            hook.event(key, true);
+        }
+        assert_eq!(events.try_recv(), Ok(Action::QuickTranslate));
+        // Overlapping triggers must not turn a paste into a second shortcut.
+        assert!(!hook.event(v, true).suppress);
+        hook.event(v, false);
+        assert!(events.try_iter().next().is_none());
+        // Shift-up lost while the shortcut that opened the window is still active.
+        hook.release_stale(v, |key| key == ctrl);
+        assert!(!hook.event(v, true).suppress);
+        assert!(!hook.keys.down.contains(&shift));
+        hook.event(quick, false);
+        // Shift for the next command arrives before V-up.
+        assert!(!hook.event(shift, true).suppress);
+        hook.event(v, false);
+        assert!(events.try_iter().next().is_none());
+        assert!(hook.event(v, true).suppress);
+        hook.event(v, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::TranslatePress, Action::Release]);
+    }
+
+    #[test]
+    fn a_ctrl_whose_release_was_missed_never_completes_a_combo() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        hook.set_translate(&t);
+        // Ctrl went down, its key-up never reached the hook.
+        hook.event(0xa2, true);
+        let physical = |down: &'static [u32]| move |vk: u32| down.contains(&vk);
+        // Shift, then T twice: Ctrl is up on the real keyboard.
+        for (key, held) in [(0xa0, &[0xa0][..]), (0x54, &[0xa0, 0x54][..]), (0x54, &[0xa0, 0x54][..])] {
+            hook.release_stale(key, physical(held));
+            assert!(!hook.event(key, true).suppress, "T must reach the app");
+            if key == 0x54 {
+                hook.event(0x54, false);
+            }
+        }
+        hook.event(0xa0, false);
+        assert!(events.try_iter().next().is_none(), "no translate window without Ctrl");
+
+        // A real Ctrl+Shift+T still works, and keys that are really held are kept.
+        for (key, held) in [(0xa2, &[0xa2][..]), (0xa0, &[0xa2, 0xa0][..]), (0x54, &[0xa2, 0xa0, 0x54][..])] {
+            hook.release_stale(key, physical(held));
+            hook.event(key, true);
+        }
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::QuickTranslate]);
+    }
+
+    #[test]
+    fn a_held_dictation_combo_survives_the_stale_key_check() {
+        // Alt+E dictation: typing releases the forwarded Alt on purpose, the real Alt is held.
+        let (actions, events) = mpsc::channel();
+        let mut hook = HookState {
+            lock_available: Arc::default(),
+            keys: KeyState::new(&Hotkey {
+                lock_key: "space".into(),
+                mode: HotkeyMode::Ptt,
+                keys: vec!["alt_l".into(), "e".into()],
+            }),
+            actions,
+            latest: 0,
+            capture: None,
+            captured_down: BTreeSet::new(),
+            translate: Vec::new(),
+        };
+        hook.event(0xa4, true);
+        hook.event(0x45, true);
+        // Another key while dictating: the system thinks Alt is up after the injected release.
+        hook.release_stale(0x41, |_| false);
+        hook.event(0x41, true);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Press]);
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn alt_r_hold_starts_and_release_stops_translate_dictation() {
+        let (mut hook, events) = translate_hook();
+        assert!(hook.event(0xa5, true).suppress);
+        hook.event(0xa5, true); // auto-repeat
+        hook.event(0xa5, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::TranslatePress, Action::Release]);
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn ctrl_alt_t_fires_translate_text_once_and_suppresses_t() {
+        let (mut hook, events) = translate_hook();
+        assert!(!hook.event(0xa2, true).suppress);
+        assert!(!hook.event(0xa4, true).suppress);
+        let t = hook.event(0x54, true);
+        assert!(t.suppress);
+        assert!(t.mask_menu, "Alt was forwarded, so its release must not open the menu bar");
+        assert!(hook.event(0x54, false).suppress);
+        hook.event(0xa4, false);
+        hook.event(0xa2, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::TranslateText]);
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn held_ctrl_alt_t_does_not_repeat() {
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa2, true);
+        hook.event(0xa4, true);
+        for _ in 0..5 {
+            assert!(hook.event(0x54, true).suppress);
+        }
+        hook.event(0x54, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::TranslateText]);
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn ctrl_alt_y_fires_show_translation_and_l_next_language() {
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa2, true);
+        hook.event(0xa4, true);
+        hook.event(0x59, true);
+        hook.event(0x59, false);
+        hook.event(0x4c, true);
+        hook.event(0x4c, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::ShowTranslation, Action::NextLanguage]);
+    }
+
+    #[test]
+    fn right_ctrl_still_dictates_with_other_bindings_present() {
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa3, true);
+        hook.event(0xa3, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Press, Action::Release]);
+    }
+
+    #[test]
+    fn disabled_binding_never_fires() {
+        let (mut hook, events) = translate_hook();
+        let mut t = crate::settings::Translate::default();
+        t.text_keys = None;
+        t.dictate_hotkey = None;
+        hook.set_translate(&t);
+        hook.event(0xa2, true);
+        hook.event(0xa4, true);
+        assert!(!hook.event(0x54, true).suppress);
+        hook.event(0x54, false);
+        hook.event(0xa4, false);
+        hook.event(0xa2, false);
+        hook.event(0xa5, true);
+        hook.event(0xa5, false);
+        assert!(events.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn next_language_rebuild_keeps_held_suppression() {
+        // Ctrl+Alt+L changes the target, which rebuilds the bindings while L is still down.
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa2, true);
+        hook.event(0xa4, true);
+        hook.event(0x4c, true);
+        let mut t = crate::settings::Translate::default();
+        t.target = "Russian".into();
+        hook.set_translate(&t);
+        assert!(hook.event(0x4c, false).suppress, "the L key-up must not reach the app");
+        hook.event(0xa4, false);
+        hook.event(0xa2, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::NextLanguage]);
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn rebuild_while_translate_dictation_is_held_still_releases() {
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa5, true);
+        let mut t = crate::settings::Translate::default();
+        t.style = crate::settings::TranslateStyle::Raw;
+        hook.set_translate(&t);
+        assert!(hook.event(0xa5, false).suppress);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::TranslatePress, Action::Release]);
+    }
+
+    #[test]
+    fn escape_cancels_once() {
+        let (mut hook, events) = translate_hook();
+        hook.event(0xa5, true);
+        hook.event(0x1b, true);
+        hook.event(0x1b, false);
+        hook.event(0xa5, false);
+        let got: Vec<_> = events.try_iter().collect();
+        assert_eq!(got.iter().filter(|a| **a == Action::Cancel).count(), 1, "{got:?}");
+    }
+
+    #[test]
+    #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
+    fn up_locks_a_held_translate_dictation() {
+        let (mut hook, events) = translate_hook();
+        hook.lock_available.store(1, Ordering::Release);
+        hook.event(0xa5, true);
+        assert!(hook.event(UP_ARROW, true).suppress);
+        hook.event(UP_ARROW, false);
+        hook.event(0xa5, false);
+        assert_eq!(
+            events.try_iter().collect::<Vec<_>>(),
+            [Action::TranslatePress, Action::Lock { held: true }, Action::Release]
+        );
     }
 
     #[test]
@@ -536,6 +1061,7 @@ mod platform_hook {
                 latest: 0,
                 capture: None,
                 captured_down: BTreeSet::new(),
+                translate: Vec::new(),
             };
             assert!(!hook.event(vk, true).suppress);
             hook.event(vk, false);
@@ -578,6 +1104,7 @@ mod platform_hook {
             latest: 0,
             capture: None,
             captured_down: BTreeSet::new(),
+            translate: Vec::new(),
         };
         hook.control(Control::Cancel(1));
         let (reply, rx) = mpsc::channel();
@@ -608,6 +1135,7 @@ mod platform_hook {
             latest: 0,
             capture: None,
             captured_down: BTreeSet::new(),
+            translate: Vec::new(),
         };
         hook.event(0x20, true);
         hook.event(0x49, true);
@@ -678,6 +1206,7 @@ mod platform_hook {
                 latest: 0,
                 capture: None,
                 captured_down: BTreeSet::new(),
+                translate: Vec::new(),
             };
             let (reply, result) = mpsc::channel();
             hook.keys.down.insert(first);
@@ -723,6 +1252,21 @@ mod platform_hook {
             let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
             let down = matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let up = matches!(message as u32, WM_KEYUP | WM_SYSKEYUP);
+            if (down || up) && event.vkCode == VK_RMENU && event.flags & LLKHF_INJECTED == 0 {
+                let capturing = HOOK.with_borrow(|state| state.as_ref().is_some_and(|s| s.capture.is_some()));
+                let pass = if down {
+                    if !RALT_HELD.replace(true) {
+                        ALTGR_DOWN.set(!capturing && altgr_layout_active());
+                    }
+                    ALTGR_DOWN.get()
+                } else {
+                    RALT_HELD.set(false);
+                    ALTGR_DOWN.replace(false)
+                };
+                if pass {
+                    return unsafe { CallNextHookEx(null_mut(), code, message, data) };
+                }
+            }
             if down || up {
                 let decision = HOOK.with_borrow_mut(|state| {
                     state
@@ -732,7 +1276,15 @@ mod platform_hook {
                                 || state.capture.is_some()
                                 || state.captured_down.contains(&event.vkCode)
                         })
-                        .map_or_else(Decision::default, |state| state.event(event.vkCode, down))
+                        .map_or_else(Decision::default, |state| {
+                            if down && event.flags & LLKHF_INJECTED == 0 {
+                                state.release_stale(event.vkCode, |vk| {
+                                    let state = unsafe { GetAsyncKeyState(vk as i32) };
+                                    (state as u16) & 0x8000 != 0
+                                });
+                            }
+                            state.event(event.vkCode, down)
+                        })
                 });
                 if decision.mask_menu {
                     let mut keys = [INPUT::default(); 2];
@@ -781,6 +1333,21 @@ mod tests {
     }
 
     #[test]
+    fn unrelated_modifiers_and_typing_do_not_trigger_alt_e() {
+        let mut keys = KeyState::new(&Hotkey {
+            mode: HotkeyMode::Ptt,
+            keys: vec!["alt_l".into(), "e".into()],
+            lock_key: "space".into(),
+        });
+        for (vk, down) in [(0xa2,true),(0xa4,true),(0x45,true),(0xa2,false),(0x45,false),
+                           (0xa4,false),(0x45,true),(0xa4,true),(0x45,false)] {
+            let d = keys.event(vk, down);
+            assert!(!d.suppress && d.action.is_none());
+        }
+        assert_eq!(keys.event(0x45, true).action, Some(Action::Press));
+    }
+
+    #[test]
     fn function_key_codes_are_checked_before_conversion() {
         assert_eq!(key_code("f1"), Some(0x70));
         assert_eq!(key_code("f24"), Some(0x87));
@@ -795,6 +1362,9 @@ mod tests {
             keys: vec!["ctrl_r".into()],
         });
         assert_eq!(state.event(0xa2, true).action, None);
+        assert_eq!(state.event(0xa3, true).action, None);
+        assert_eq!(state.event(0xa3, false).action, None);
+        assert_eq!(state.event(0xa2, false).action, None);
         assert_eq!(state.event(0xa3, true).action, Some(Action::Press));
         let held = state.event(0xa3, true);
         assert!(held.suppress);

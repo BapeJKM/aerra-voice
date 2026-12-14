@@ -1,0 +1,19 @@
+{
+  "identifier": "quick",
+  "windows": ["quick"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging",
+    "core:window:allow-hide",
+    "allow-get-settings",
+    "allow-list-cleanup-models",
+    "allow-update-settings",
+    "allow-copy-text",
+    "allow-speak-text",
+    "allow-quick-translate",
+    "allow-close-quick",
+    "allow-list-translate-languages"
+  ]
+}

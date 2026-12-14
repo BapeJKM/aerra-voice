@@ -3,6 +3,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_a_cloud_editor_edits_live_phrases() {
+        let mut s = Settings::default();
+        s.ai_cleanup.enabled = true;
+        s.ai_cleanup.local_model = Some("edit-ow-2".into());
+        let draft = draft_settings(s.clone());
+        assert!(!draft.ai_cleanup.enabled);
+        assert_eq!(draft.engine, s.engine);
+        // Without the per-phrase edit the cut is the plain one: short pauses end a phrase.
+        assert!(!Endpoint::for_settings(&draft).editing);
+
+        s.ai_cleanup.local_model = None;
+        let draft = draft_settings(s.clone());
+        assert_eq!(draft, s);
+        assert!(Endpoint::for_settings(&draft).editing);
+    }
+
+    #[test]
     fn cut_requires_speech_then_pause_or_the_duration_limit() {
         let mut endpoint = Endpoint::default();
         for _ in 0..PAUSE_FRAMES * 2 {
@@ -271,7 +288,7 @@ mod tests {
 use super::core::Core;
 use crate::{
     audio, inject,
-    settings::{Engine, Settings},
+    settings::{Engine, OutputMode, Settings},
 };
 use earshot::{Detector, FRAME_SIZE};
 use std::{
@@ -366,6 +383,12 @@ impl LiveTyping {
         cancelled: Arc<AtomicBool>,
     ) -> Self {
         let (final_audio, tail) = mpsc::channel::<Vec<f32>>();
+        // A cloud editor is fast enough to edit each phrase as it is spoken, with the text
+        // already written as context. The local editor is slower than speech: per phrase it
+        // queued the phrases, so the text only appeared after the user stopped. With it the raw
+        // recognition is typed (plus dictionary, snippets, mechanical cleanup). Either way one
+        // AI edit of the whole text runs at the end and replaces the draft (Core::stop).
+        let settings = draft_settings(settings);
         let worker = thread::spawn(move || {
             // One ordered writer allows recognition of the next phrase during editing.
             // Backpressure keeps both memory and the number of pending requests bounded.
@@ -605,6 +628,7 @@ impl Typing {
             &self.variants,
             &self.cancelled,
             continuation,
+            &self.output.text,
         );
         if let Some(code) = failure.filter(|_| !self.warned) {
             self.warned = true;
@@ -612,7 +636,12 @@ impl Typing {
         }
         let target = self.target;
         let cancelled = Arc::clone(&self.cancelled);
-        self.append(&text, |chunk| inject::type_live(target, chunk, &cancelled))
+        // Each phrase is pasted whole (the clipboard comes back after): typing it as Unicode
+        // key events garbles text in some editors, e.g. Windows 11 Notepad repeats one letter.
+        let owner = core.clipboard_owner()?;
+        self.append(&text, |chunk| {
+            inject::inject(owner, target, chunk, OutputMode::Paste, false, &cancelled)
+        })
     }
 
     fn append(&mut self, text: &str, write: impl FnOnce(&str) -> Result<()>) -> Result<()> {
@@ -626,6 +655,14 @@ impl Typing {
         }
         Ok(())
     }
+}
+
+/// Settings for the live draft: the same recognition; AI cleanup per phrase only in the cloud.
+pub fn draft_settings(mut settings: Settings) -> Settings {
+    if settings.ai_cleanup.local_model.is_some() {
+        settings.ai_cleanup.enabled = false;
+    }
+    settings
 }
 
 fn quiet_boundary(samples: &[f32]) -> usize {

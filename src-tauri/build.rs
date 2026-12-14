@@ -76,6 +76,14 @@ fn main() {
             "open_main_window",
             "check_update",
             "install_update",
+            "list_translate_languages",
+            "replace_with_translation",
+            "close_bubble",
+            "list_speech_models",
+            "set_default_voice",
+            "speak_text",
+            "quick_translate",
+            "close_quick",
         ]),
     ))
     .expect("Tauri build configuration");

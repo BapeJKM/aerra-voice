@@ -21,6 +21,11 @@ extern "C" fn mac_key(context: *mut std::ffi::c_void, vk: u32, down: bool) -> bo
         state.keys.suppressed.clear();
         state.captured_down.clear();
         state.keys.blocked_until_release = false;
+        for (_, keys) in &mut state.translate {
+            keys.down.clear();
+            keys.suppressed.clear();
+            keys.blocked_until_release = false;
+        }
         let _ = state.actions.send(Action::Cancel);
         return false;
     }
@@ -36,6 +41,7 @@ impl Hook {
             latest: 0,
             capture: None,
             captured_down: BTreeSet::new(),
+            translate: Vec::new(),
         }));
         let listener = state.clone();
         thread::Builder::new()
@@ -72,6 +78,13 @@ impl Hook {
 
     pub fn configure(&self, hotkey: Hotkey) -> Result<(), &'static str> {
         self.control(Control::Configure(hotkey))
+    }
+
+    pub fn configure_translate(
+        &self,
+        translate: &crate::settings::Translate,
+    ) -> Result<(), &'static str> {
+        self.control(Control::ConfigureTranslate(translate.clone()))
     }
 
     pub fn capture(&self, ticket: u64) -> Result<mpsc::Receiver<Captured>, &'static str> {

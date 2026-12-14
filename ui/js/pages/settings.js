@@ -2,17 +2,18 @@
 
 import { invoke, listen, bufferedEvents, keyLabel } from "../ipc.js";
 import { t, getLanguage, errorText, modelName, modelNote } from "../i18n.js";
-import { h, icon, iconButton, switchInput, segmented, keycaps, formatBytes } from "../dom.js";
+import { h, icon, iconButton, switchInput, segmented, formatBytes } from "../dom.js";
 import { recommendedModel } from "./setup.js";
 import { picker } from "../picker.js";
+import { TRANSLATE_MODELS, DEFAULT_TRANSLATE_MODEL, modelPicker, translationPicker, translatorId, builtInVoice } from "../translate-models.js";
 
 const WHISPER_LANGS = "en ru uk af am ar as az ba be bg bn bo br bs ca cs cy da de el es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt ur uz vi yi yo yue zh".split(" ");
 const PRIORITY_LANGS = 3;
 
 
-const SECTIONS = ["engine", "language", "microphone", "hotkey", "text", "behavior", "about"];
+const SECTIONS = ["engine", "cleanup", "text", "language", "microphone", "translate", "behavior", "about"];
 const SECTION_TITLE = {
-  engine: "s_engine", language: "s_language", microphone: "s_mic", hotkey: "s_hotkey",
+  engine: "s_engine", cleanup: "s_cleanup", language: "s_language", microphone: "s_mic", translate: "s_translate",
   text: "s_text", behavior: "s_behavior", about: "s_about",
 };
 
@@ -24,7 +25,6 @@ function row(title, hint, ...controls) {
 }
 
 export function settingsPage(app) {
-  const cleanups = [];
   const engineCleanups = [];
   const editorCleanups = [];
   // Tray changes arrive through the same settings event as local edits.
@@ -44,11 +44,12 @@ export function settingsPage(app) {
       for (const dispose of micCleanups.splice(0)) dispose();
       renderMic(app, boxes.microphone, micCleanups);
     },
-    hotkey: () => renderHotkey(app, boxes.hotkey, cleanups),
-    text: () => {
+    translate: () => renderTranslate(app, boxes.translate),
+    cleanup: () => {
       for(const dispose of editorCleanups.splice(0)) dispose();
-      renderText(app, boxes.text, editorCleanups);
+      renderCleanup(app, boxes.cleanup, editorCleanups);
     },
+    text: () => renderText(app, boxes.text),
     behavior: () => renderBehavior(app, boxes.behavior),
     about: () => renderAbout(app, boxes.about),
   };
@@ -63,7 +64,7 @@ export function settingsPage(app) {
 
   const sections = SECTIONS.map((s) => h("section.section", { id: s },
     h("h2", null, t(SECTION_TITLE[s])),
-    s === "engine" ? h("p.hint", null, t("s_engine_hint")) : null,
+    s === "engine" || s === "cleanup" ? h("p.hint", null, t(s === "engine" ? "s_engine_hint" : "s_cleanup_hint")) : null,
     boxes[s]));
 
   // Highlight the section in view: the last one whose top passed the sticky bar, or the last
@@ -85,8 +86,11 @@ export function settingsPage(app) {
     const next = app.settings;
     if (previous.language !== next.language) renderers.language();
     if (previous.microphone !== next.microphone) renderers.microphone();
+    if (JSON.stringify(previous.translate) !== JSON.stringify(next.translate) ||
+        previous.engine !== next.engine || previous.ai_cleanup.local_model !== next.ai_cleanup.local_model) renderers.translate();
     if (previous.engine !== next.engine || previous.basic_cleanup !== next.basic_cleanup ||
         previous.ai_cleanup.prompt !== next.ai_cleanup.prompt || previous.ai_cleanup.model !== next.ai_cleanup.model || previous.ai_cleanup.local_model !== next.ai_cleanup.local_model || previous.ai_cleanup.enabled !== next.ai_cleanup.enabled || previous.output_mode !== next.output_mode) {
+      renderers.cleanup();
       renderers.text();
     }
     previous = next;
@@ -101,7 +105,7 @@ export function settingsPage(app) {
     dispose() {
       off();
       window.removeEventListener("scroll", markCurrent);
-      for (const c of [...cleanups.splice(0), ...micCleanups.splice(0), ...engineCleanups.splice(0), ...editorCleanups.splice(0)]) c();
+      for (const c of [...micCleanups.splice(0), ...engineCleanups.splice(0), ...editorCleanups.splice(0)]) c();
     },
   };
 }
@@ -113,64 +117,29 @@ function routerModel(app, editing) {
   const hint = editing ? (app.settings.engine === "openrouter" ? t("ai_same_key") : null) : t("cloud_model_hint");
   const current = () => editing ? app.settings.ai_cleanup.model : app.settings.cloud_model;
   const update = id => app.update(editing ? {ai_cleanup:{model:id}} : {cloud_model:id});
-  const container = h("div.router-model");
-  const manual = h("button.link-btn", {type:"button", onclick:enter}, t("custom_id"));
-  let options = [];
-  const select = picker({
-    label:title, value:current(), search:true, width:360, options:[],
-    onChange:async id => { await update(id); sync(); },
-  });
-  function sync() {
-    const id = current();
-    const available = options.some(o => o.value === id) ? options : [{value:id,label:id}, ...options];
-    select.setOptions(available, id);
+  const part = s => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(s);
+  function valid(id) {
+    const [author, model, ...extra] = id.split("/");
+    return !extra.length && model && (author === "@preset" ? part(model) :
+      part(author.replace(/^~/, "")) && model.length <= 150 && model.split(":").every(part));
   }
-  function showList() {
-    sync();
-    container.replaceChildren(select.el, manual);
-  }
-  function enter() {
-    const input = h("input.input", {value:current(), placeholder:"@preset/...", "aria-label":t("custom_id"), spellcheck:"false", autocomplete:"off"});
-    const save = h("button.btn.small", {type:"button", onclick:async () => {
-      if (save.disabled) return;
-      const id = input.value.trim();
-      const part = s => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(s);
-      const [author, model, ...extra] = id.split("/");
-      if (extra.length || !model || !(author === "@preset" ? part(model) :
-          part(author.replace(/^~/, "")) && model.length <= 150 && model.split(":").every(part))) {
-        input.focus();
-        app.toast(t("id_format"), "error");
-        return;
-      }
-      input.disabled = cancel.disabled = save.disabled = true;
-      if (await update(id)) showList();
-      else { input.disabled = cancel.disabled = save.disabled = false; input.focus(); }
-    }}, t("save"));
-    const cancel = h("button.link-btn", {type:"button", onclick:showList}, t("cancel"));
-    input.onkeydown = e => {
-      if (e.key === "Enter") save.click();
-      if (e.key === "Escape") { e.stopPropagation(); cancel.click(); }
-    };
-    container.replaceChildren(input, h("div.router-actions", null, cancel, save));
-    input.focus();
-    input.select();
-  }
-  showList();
-  invoke(editing ? "list_cleanup_models" : "list_cloud_models").then(list => {
-    options = list.map(m => ({
+  const select = modelPicker({
+    label:title, value:current(), valid, onChange:update,
+    command:editing ? "list_cleanup_models" : "list_cloud_models",
+    map:m => ({
       value:m.id, label:m.name,
       hint:[m.latency_ms ? t("latency",{s:(m.latency_ms/1000).toLocaleString(getLanguage(),{maximumFractionDigits:1})}) : null, m.price_label].filter(Boolean).join(" · ") || null,
-    }));
-    sync();
-  }).catch(e => { if (container.isConnected) app.toastError(e); });
-  return row(title, hint, container);
+    }),
+  });
+  select.load();
+  return row(title, hint, h("div.router-model", null, select.el));
 }
 
 function renderEngine(app, box, cleanups, rerender) {
   const cfg = app.settings;
   const engines = ["local", "openrouter"];
   const content = [
-    row(t("s_engine"), null, segmented(
+    row(t("engine_runs"), null, segmented(
       engines.map((e) => ({ value: e, label: t("engine_" + e) })),
       cfg.engine,
       async (engine) => { if (await app.update({ engine })) rerender(); },
@@ -197,6 +166,12 @@ function renderEngine(app, box, cleanups, rerender) {
   ].filter(Boolean).join(". ");
   content.push(row(t("s_device"), deviceInfo, switchInput(enabled,
     on => app.update({device:on ? "auto" : "cpu"}), t("s_device"))));
+  if (cfg.engine === "local") {
+    // How long the local model stays in memory after the last dictation (0 = never unload).
+    content.push(row(t("s_model_idle"), t("s_model_idle_hint"), segmented(
+      [30, 120, 480, 0].map((m) => ({ value: m, label: t("model_idle_" + m) })),
+      cfg.model_idle_minutes ?? 30, (v) => app.update({ model_idle_minutes: v }), t("s_model_idle"))));
+  }
   box.replaceChildren(...content);
 }
 
@@ -258,7 +233,7 @@ async function loadModels(app, list, cleanups, editing=false) {
         });
       } }, icon("download"), t("download")));
     } else if (active) {
-      side.append(h("span.tag.plain", null, t("active")));
+      side.append(h("span.tag.plain", null, t(editing && !app.settings.ai_cleanup.enabled ? "selected" : "active")));
     } else {
       side.append(
         h("button.btn.small", { type: "button", onclick: async () => {
@@ -471,185 +446,117 @@ function renderMic(app, box, cleanups) {
   );
 }
 
-// --- Hotkey -----------------------------------------------------------------------------------
+// --- Translation ------------------------------------------------------------------------------
 
-function keyId(code) {
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code.toLowerCase();
-  return ({
-    ControlLeft: "ctrl_l", ControlRight: "ctrl_r", AltLeft: "alt_l", AltRight: "alt_r",
-    ShiftLeft: "shift_l", ShiftRight: "shift_r", MetaLeft: "win_l", MetaRight: "win_r",
-    ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
-    Space: "space", CapsLock: "caps_lock", Insert: "insert", Pause: "pause",
-  })[code];
-}
+const TONES = ["normal", "chat", "raw"];
 
-function prefixWarning(keys) {
-  const printable = keys.filter((id) => id === "space" || /^[a-z0-9]$/.test(id));
-  if (keys.length < 2 || !printable.length) return "";
-  return t(printable.length > 1 ? "hotkey_printable" : "hotkey_order");
-}
+const MAX_FAVORITES = 100; // same bound as the backend: in practice no cap
+let translateLanguages = null;
 
-let lastTicket = 0;
-function nextTicket() {
-  // Keep the ordering across main-window reloads as well as picker reopens.
-  let previous = lastTicket;
-  try { previous = Math.max(previous, Number(sessionStorage.getItem("pickerTicket")) || 0); } catch {}
-  lastTicket = Math.max(previous + 1, Date.now() * 1000);
-  try { sessionStorage.setItem("pickerTicket", String(lastTicket)); } catch {}
-  return lastTicket;
-}
-
-function renderHotkey(app, box, cleanups) {
-  const cfg = app.settings;
-  const hint = h("span");
-  function describe(keys) {
-    hint.textContent = [t("home_cancel"), prefixWarning(keys)].filter(Boolean).join(" ");
+function readAloudRows(tr, save, app) {
+  const id = tr.speech_model || "";
+  const builtIn = ["female", "male"].map(value => ({value, label:t("bubble_voice_" + value)}));
+  const selected = id ? tr.speech_voice || "" : builtInVoice(tr);
+  let entries = [];
+  function voiceOptions() {
+    const voices = entries.find(m => m.id === id)?.voices || [];
+    if (!id) return builtIn;
+    const choices = voices.map(value => ({value, label:value}));
+    if (selected && !choices.some(o => o.value === selected)) choices.unshift({value:selected, label:selected});
+    return [{value:"", label:t("voice_default")}, ...choices];
   }
-  describe(cfg.hotkey.keys);
-  const caps = h("span", null, keycaps(app.status.hotkey_label));
-  const lockCaps = h("span", null, keycaps(keyLabel(cfg.hotkey.lock_key)));
-  const change = h("button.btn.small", { type: "button", onclick: () => capture(false) }, t("hotkey_change"));
-  const changeLock = h("button.btn.small", { type: "button", onclick: () => capture(true) }, t("hotkey_change"));
-
-  let closePicker;
-  cleanups.push(() => closePicker?.());
-
-  function capture(forLock) {
-    if (closePicker) return;
-    const ticket = nextTicket();
-    const title = t(forLock ? "lock_key" : "s_hotkey");
-    const preview = h("div.capture", { "aria-live": "polite" }, t("hotkey_press"));
-    const cancel = h("button.btn", { type: "button", onclick: close }, t("cancel"));
-    const save = h("button.btn.primary", { type: "button", disabled: true, onclick: commit }, t("save"));
-    const guidance = h("p", { "aria-live": "polite" }, t(forLock ? "lock_key_hint" : "hotkey_hint"));
-    const dialog = h("dialog.hotkey-picker", { "aria-label": title },
-      h("h2", null, title), guidance, preview,
-      h("div.picker-actions", null, cancel, save));
-    let pending = true;
-    let candidate;
-    let off;
-    let armed = false;
-    let ready = false;
-    const queued = [];
-    const timeout = setTimeout(close, 30000);
-
-    function stop() {
-      if (!pending) return;
-      pending = false;
-      clearTimeout(timeout);
-      off?.();
-      window.removeEventListener("keydown", keyboard, true);
-      window.removeEventListener("keyup", keyboard, true);
-      window.removeEventListener("blur", close);
-      if (armed) invoke("cancel_capture", { ticket }).catch(app.toastError);
-    }
-
-    function close() {
-      stop();
-      dialog.close();
-      dialog.remove();
-      closePicker = null;
-    }
-
-    function finish(keys) {
-      if (!pending) return;
-      stop();
-      const hotkey = app.settings.hotkey;
-      if (forLock && keys.length !== 1) {
-        preview.textContent = t("lock_single");
-        return;
+  const voice = picker({
+    label:t("speech_voice"), value:selected, options:voiceOptions(), search:!!id, width:320,
+    onOpen:() => { if (id && !entries.length) speech.load(); },
+    onChange:value => save(id ? {speech_voice:value || null} : {default_voice:value || null}),
+  });
+  const speech = modelPicker({
+    label:t("speech_model"), value:id, valid:translatorId, command:"list_speech_models",
+    pinned:[{value:"", label:t("speech_builtin")}],
+    map:m => ({value:m.id, label:m.name}),
+    onLoaded:list => {
+      entries = list;
+      voice.setOptions(voiceOptions(), selected);
+      const format = entries.find(m => m.id === id)?.format;
+      if (format && format !== tr.speech_format && speech.el.isConnected) {
+        app.update(cur => cur.translate.speech_model === id ? {translate:{speech_format:format}} : {});
       }
-      if (forLock ? hotkey.keys.includes(keys[0]) : keys.includes(hotkey.lock_key)) {
-        preview.textContent = t("lock_conflict");
-        return;
-      }
-      candidate = keys;
-      const warning = !forLock && prefixWarning(keys);
-      if (warning) guidance.textContent = warning;
-      preview.replaceChildren(keycaps(keys.map(keyLabel).join(" + ")));
-      save.disabled = false;
-      save.focus();
-    }
-
-    async function commit() {
-      if (!candidate || save.disabled) return;
-      save.disabled = true;
-      change.disabled = changeLock.disabled = true;
-      close();
-      try {
-        const hotkey = forLock ? { lock_key: candidate[0] } : { keys: candidate };
-        const saved = await app.update({ hotkey });
-        if (saved) {
-          describe(saved.hotkey.keys);
-          caps.replaceChildren(keycaps(saved.hotkey.keys.map(keyLabel).join(" + ")));
-          lockCaps.replaceChildren(keycaps(keyLabel(saved.hotkey.lock_key)));
-        }
-      } finally {
-        change.disabled = changeLock.disabled = false;
-      }
-    }
-
-    // Some input routes reach the focused WebView without passing the global hook.
-    function keyboard(e) {
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      if (e.code === "Escape") return close();
-      const id = keyId(e.code);
-      if (!id) return;
-      if (e.repeat) return;
-      const input = { id, down: e.type === "keydown" };
-      if (ready) forward(input);
-      else queued.push(input);
-    }
-
-    function forward(input) {
-      invoke("capture_key", { ...input, ticket }).catch((e) => {
-        if (pending) { close(); app.toastError(e); }
+    },
+    onChange:value => {
+      voice.close();
+      voice.el.querySelector("button").disabled = true;
+      return save({
+        speech_model:value || null, speech_voice:null,
+        speech_format:entries.find(m => m.id === value)?.format || "mp3",
       });
-    }
+    },
+  });
+  if (id) speech.load();
+  return [
+    row(t("speech_model"), t("speech_hint"), h("div.router-model", null, speech.el)),
+    row(t("speech_voice"), id ? t("voice_hint") : null, h("div.router-model", null, voice.el)),
+  ];
+}
 
-    async function start() {
-      try {
-        off = await listen("hotkey_preview", ({ ticket: source, label }) => {
-          if (!pending || source !== ticket) return;
-          if (!label) {
-            ready = true;
-            queued.splice(0).forEach(forward);
-          } else {
-            preview.replaceChildren(keycaps(label));
-          }
-        });
-        if (!pending) return off();
-        armed = true;
-        const keys = await invoke("capture_hotkey", { ticket });
-        armed = false;
-        finish(keys);
-      } catch (e) {
-        if (!pending) return;
-        armed = false;
-        close();
-        if (e?.code !== "cancelled") app.toastError(e);
-      }
-    }
+function renderTranslate(app, box) {
+  const tr = app.settings.translate;
+  const save = (patch) => app.update({ translate: patch });
 
-    closePicker = close;
-    dialog.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
-    box.append(dialog);
-    dialog.showModal();
-    window.addEventListener("keydown", keyboard, true);
-    window.addEventListener("keyup", keyboard, true);
-    window.addEventListener("blur", close);
-    start();
-  }
+  // Favorites: ordered chips with move-up and remove, plus a searchable "Add language".
+  const chips = h("div.fav-list", { role: "list" }, tr.favorites.map((name, i) =>
+    h("div.fav-chip", { role: "listitem" },
+      h("span.fav-name", null, name),
+      i > 0 ? iconButton("up", t("tr_move_up"), () => {
+        const next = [...tr.favorites];
+        [next[i - 1], next[i]] = [next[i], next[i - 1]];
+        save({ favorites: next });
+      }, ".fav-btn") : null,
+      tr.favorites.length > 1 ? iconButton("x", t("tr_remove"), () => {
+        const next = tr.favorites.filter((f) => f !== name);
+        save({ favorites: next, target: tr.target === name ? next[0] : tr.target });
+      }, ".fav-btn") : null)));
+  const add = picker({
+    label: t("tr_add_language"), value: null, search: true,
+    options: [{ value: "", label: t("tr_add_language") }],
+    onChange: (name) => { if (name) save({ favorites: [...tr.favorites, name] }); },
+  });
+  add.el.classList.toggle("disabled", tr.favorites.length >= MAX_FAVORITES);
+  add.el.querySelector("button").disabled = tr.favorites.length >= MAX_FAVORITES;
+  const fill = (list) => add.setOptions(
+    [{ value: "", label: t("tr_add_language") }, ...list.filter((l) => !tr.favorites.includes(l)).map((l) => ({ value: l, label: l }))], "");
+  if (translateLanguages) fill(translateLanguages);
+  else invoke("list_translate_languages").then((list) => { translateLanguages = list; fill(list); }).catch(() => {});
+
+  const target = picker({
+    label: t("tr_target"), value: tr.target,
+    options: tr.favorites.map((f) => ({ value: f, label: f })),
+    onChange: (value) => save({ target: value }),
+  });
+
+  const modelId = tr.model ?? DEFAULT_TRANSLATE_MODEL;
+  const model = translationPicker(modelId, id => save({model:id}));
+  const preset = TRANSLATE_MODELS.find(m => m.id === modelId);
+  if (!preset) model.load();
+  const nextKey = tr.next_keys ? tr.next_keys.map(keyLabel).join("+") : null;
+
+  const luna = modelId === "@preset/gpt-luna";
+  const style = luna && tr.style === "raw" ? "chat" : tr.style;
+  const tone = segmented(TONES.map((v) => ({ value: v, label: t("tone_" + v) })), style,
+    (style) => save({ style }), t("tr_tone"));
+  if (luna) tone.querySelector('[data-value="raw"]').disabled = true;
+  const raw = style === "raw";
+  const address = segmented(["auto", "formal", "informal"].map((v) => ({ value: v, label: t("address_" + v) })),
+    raw ? "informal" : tr.formality, (formality) => save({ formality }), t("tr_address"));
+  for (const b of address.children) b.disabled = raw;
 
   box.replaceChildren(
-    row(t("hotkey_key"), hint, caps, change),
-    row(t("lock_key"), t("lock_key_help"), lockCaps, changeLock),
-    row(t("hotkey_mode"), null,
-      segmented([{ value: "ptt", label: t("hotkey_ptt") }, { value: "toggle", label: t("hotkey_toggle") }], cfg.hotkey.mode,
-        (mode) => app.update({ hotkey: { mode } }), t("s_hotkey"))),
+    row(t("tr_favorites"), t("tr_favorites_hint"), chips, add.el),
+    row(t("tr_target"), nextKey ? t("tr_target_hint_key", { key: nextKey }) : t("tr_target_hint"), target.el),
+    ...(app.settings.engine === "local" && app.settings.ai_cleanup.local_model ? [keyRow(app, "openrouter")] : []),
+    row(t("tr_model"), preset ? t(preset.hint) : "OpenRouter", h("div.router-model", null, model.el)),
+    row(t("tr_tone"), t("tone_hint_" + style), tone),
+    row(t("tr_address"), t(raw ? "tr_address_raw" : "tr_address_hint"), address),
+    ...readAloudRows(tr, save, app),
   );
 }
 
@@ -696,29 +603,27 @@ async function editPrompt(app, button) {
   validate();
 }
 
-function renderText(app, box, cleanups) {
+function renderCleanup(app, box, cleanups) {
   const cfg = app.settings;
   const ai = cfg.ai_cleanup;
   const basic = switchInput(cfg.basic_cleanup && !ai.enabled,
     (v) => app.update({ basic_cleanup: v }), t("basic_cleanup"));
   basic.querySelector("input").disabled = ai.enabled;
+  // The service and the model stay visible while AI editing is off, so the choice is never hidden.
   const rows = [
-    row(t("basic_cleanup"), ai.enabled ? t("basic_inactive") : null, basic),
-    row(t("ai_cleanup"), t("local_edit_hint"), switchInput(ai.enabled,
+    row(t("ai_cleanup"), t(ai.enabled ? "ai_on_hint" : "ai_off_hint"), switchInput(ai.enabled,
       (v) => app.update({ai_cleanup:{enabled:v}}), t("ai_cleanup"))),
-  ];
-  {
-    rows.push(row(t("editor_source"),null,segmented(
+    row(t("editor_source"), t("local_edit_hint"), segmented(
       [{value:"local",label:t("engine_local")},{value:"openrouter",label:"OpenRouter"}],
-      ai.local_model ? "local":"openrouter",
-      (v)=>app.update({ai_cleanup:{local_model:v==="local"?app.status.hardware.editor:null}}),t("editor_source"))));
-  }
-  if(ai.enabled && ai.local_model){
-    const list=h("ul.models");
+      ai.local_model ? "local" : "openrouter",
+      (v) => app.update({ai_cleanup:{local_model:v==="local"?(ai.local_model ?? app.status.hardware.editor):null}}),
+      t("editor_source"))),
+  ];
+  if (ai.local_model) {
+    const list = h("ul.models");
     rows.push(list);
-    loadModels(app,list,cleanups,true);
-  }
-  if (ai.enabled && !ai.local_model) {
+    loadModels(app, list, cleanups, true);
+  } else {
     rows.push(routerModel(app, true));
     // With cloud recognition the OpenRouter key row already sits in the Recognition section.
     if (cfg.engine !== "openrouter") rows.push(keyRow(app, "openrouter"));
@@ -727,16 +632,24 @@ function renderText(app, box, cleanups) {
     const button = h("button.btn.small", { type: "button", onclick: () => editPrompt(app, button) }, t("prompt_edit"));
     rows.push(row(t("prompt_title"), t(ai.prompt ? "prompt_custom" : "prompt_builtin"), button));
   }
-  const remote = cfg.engine === "openrouter" || (ai.enabled && !ai.local_model);
-  const hint = cfg.output_mode === "type" && (remote || ai.enabled)
-    ? t(remote ? "editor_cloud_live" : "editor_live") : null;
-  rows.push(
+  rows.push(row(t("basic_cleanup"), ai.enabled ? t("basic_inactive") : null, basic));
+  box.replaceChildren(...rows);
+}
+
+function renderText(app, box) {
+  const cfg = app.settings;
+  const ai = cfg.ai_cleanup;
+  // Typing: a cloud editor cleans each phrase as it is spoken; a local one edits the whole
+  // draft after the stop. Both swap in one edit of the whole text at the end.
+  const liveHint = !ai.enabled ? (cfg.engine === "openrouter" ? "editor_cloud_live" : null)
+    : ai.local_model ? "editor_live" : "editor_cloud_edit_live";
+  const hint = cfg.output_mode === "type" && liveHint ? t(liveHint) : null;
+  box.replaceChildren(
     row(t("output_mode"), hint,
       segmented([{ value: "paste", label: t("output_paste") }, { value: "type", label: t("output_type") }], cfg.output_mode,
         (output_mode) => app.update({ output_mode }), t("output_mode"))),
     row(t("keep_clipboard"), null, switchInput(cfg.keep_in_clipboard, (v) => app.update({ keep_in_clipboard: v }), t("keep_clipboard"))),
   );
-  box.replaceChildren(...rows);
 }
 
 // --- Behavior ---------------------------------------------------------------------------------
@@ -753,8 +666,10 @@ function renderBehavior(app, box) {
 
   box.replaceChildren(
     row(t("sounds"), null, switchInput(cfg.sounds, (v) => app.update({ sounds: v }), t("sounds"))),
-    row(t("duck"), null, duckSlider, duckValue,
-      switchInput(cfg.duck_audio.enabled, (v) => { duckSlider.disabled = !v; app.update({ duck_audio: { enabled: v } }); }, t("duck"))),
+    // Switch first, so the slider and its value line up with the sliders in Microphone.
+    row(t("duck"), null,
+      switchInput(cfg.duck_audio.enabled, (v) => { duckSlider.disabled = !v; app.update({ duck_audio: { enabled: v } }); }, t("duck")),
+      duckSlider, duckValue),
     row(t("pill_mode"), null,
       segmented([{ value: "on_demand", label: t("pill_on_demand") }, { value: "always", label: t("pill_always") }], cfg.pill_mode,
         (pill_mode) => app.update({ pill_mode }), t("pill_mode"))),

@@ -21,6 +21,17 @@ pub struct Item {
     pub engine: Engine,
     #[serde(default)]
     pub paste_failed: bool,
+    /// "translation" for translate mode; `text` is then the translation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
 }
 
 impl Item {
@@ -36,6 +47,29 @@ impl Item {
             text,
             engine,
             paste_failed: false,
+            kind: None,
+            source_text: None,
+            target: None,
+            detected: None,
+            style: None,
+        }
+    }
+
+    pub fn translation(
+        text: String,
+        source_text: String,
+        target: String,
+        detected: Option<String>,
+        style: String,
+        engine: Engine,
+    ) -> Self {
+        Self {
+            kind: Some("translation".into()),
+            source_text: Some(source_text),
+            target: Some(target),
+            detected,
+            style: Some(style),
+            ..Self::new(text, engine)
         }
     }
 }
@@ -276,5 +310,37 @@ mod tests {
         assert_eq!(history.recent(1)[0].text, "phrase 500");
         history.clear().unwrap();
         assert!(History::open(&new, &old).unwrap().recent(20).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod translation_tests {
+    use super::*;
+
+    #[test]
+    fn old_history_lines_still_load() {
+        let line = r#"{"id":"a","ts":1.0,"text":"hi","words":1,"engine":"local","paste_failed":false}"#;
+        let item: Item = serde_json::from_str(line).unwrap();
+        assert!(item.kind.is_none() && item.source_text.is_none());
+    }
+
+    #[test]
+    fn translation_item_round_trips() {
+        let item = Item::translation(
+            "Hi".into(),
+            "Привет".into(),
+            "English (US)".into(),
+            Some("Russian".into()),
+            "chat".into(),
+            Engine::Openrouter,
+        );
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains(r#""kind":"translation""#));
+        let back: Item = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.source_text.as_deref(), Some("Привет"));
+        assert_eq!(back.detected.as_deref(), Some("Russian"));
+        // Plain items do not grow new keys.
+        let plain = serde_json::to_string(&Item::new("x".into(), Engine::Local)).unwrap();
+        assert!(!plain.contains("kind"));
     }
 }

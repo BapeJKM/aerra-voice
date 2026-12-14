@@ -279,6 +279,83 @@ pub async fn copy_text(core: AppCore<'_>, text: String) -> IpcResult<()> {
 }
 
 #[tauri::command]
+pub async fn list_translate_languages(core: AppCore<'_>) -> IpcResult<Vec<String>> {
+    let saved = core.settings().translate.favorites;
+    // Offline: the saved favorites keep the pickers usable.
+    blocking(move || Ok(crate::translate::languages().unwrap_or(saved))).await
+}
+
+#[tauri::command]
+pub async fn replace_with_translation(core: AppCore<'_>, id: String) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.replace_with_translation(&id).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn list_speech_models(core: AppCore<'_>) -> IpcResult<Vec<engines::SpeechModel>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || Ok(core.engines.cloud.list_speech_models()?)).await
+}
+
+#[tauri::command]
+pub async fn set_default_voice(core: AppCore<'_>, voice: crate::settings::DefaultVoice) -> IpcResult<()> {
+    let core = Arc::clone(core.inner());
+    blocking(move || core.update(serde_json::json!({"translate":{"default_voice":voice}})).map(|_| ())).await
+}
+
+#[tauri::command]
+pub async fn speak_text(
+    core: AppCore<'_>,
+    text: String,
+    language: Option<String>,
+    voice: Option<String>,
+) -> IpcResult<tauri::ipc::Response> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        let mut settings = core.settings().translate;
+        // A manual ID may have been entered before the list arrived.
+        // Use the local catalog when available. Never wait for a refresh to play audio.
+        if let Some(id) = &settings.speech_model {
+            if let Some(format) = core.engines.cloud.cached_speech_format(id) {
+                settings.speech_format = format;
+            }
+        }
+        crate::translate::speak(&text, language.as_deref(), voice.as_deref(), &settings)
+            .map(tauri::ipc::Response::new)
+            .map_err(Into::into)
+    })
+    .await
+}
+
+/// Quick-translate window: `{ translation, detected, target }`.
+#[tauri::command]
+pub async fn quick_translate(
+    core: AppCore<'_>,
+    text: String,
+    source: Option<String>,
+    target: Option<String>,
+) -> IpcResult<Value> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        core.quick_translate(&text, source.as_deref(), target.as_deref())
+            .map_err(Into::into)
+    })
+    .await
+}
+
+#[tauri::command]
+pub fn close_quick(app: tauri::AppHandle) -> IpcResult<()> {
+    super::shell::hide_quick(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_bubble(core: AppCore<'_>) -> IpcResult<()> {
+    core.close_bubble();
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn start_dictation(core: AppCore<'_>) -> IpcResult<()> {
     let core = Arc::clone(core.inner());
     blocking(move || core.action(Action::Start).map_err(Into::into)).await

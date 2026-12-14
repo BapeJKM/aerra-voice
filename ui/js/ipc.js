@@ -62,9 +62,10 @@ export function bufferedEvents() {
 // localStorage and BroadcastChannel, so the pill preview reacts to the main window.
 
 export function keyLabel(id) {
+    const mac = navigator.platform.startsWith("Mac");
     const names = {
-      ctrl_l: "Left Ctrl", ctrl_r: "Right Ctrl", alt_l: "Left Alt", alt_r: "Right Alt",
-      shift_l: "Left Shift", shift_r: "Right Shift", win_l: "Left Win", win_r: "Right Win",
+      ctrl_l: "Left Ctrl", ctrl_r: "Right Ctrl", alt_l: mac ? "Left Option" : "Left Alt", alt_r: mac ? "Right Option" : "Right Alt",
+      shift_l: "Left Shift", shift_r: "Right Shift", win_l: mac ? "Left Command" : "Left Win", win_r: mac ? "Right Command" : "Right Win",
       up: "↑", down: "↓", left: "←", right: "→",
       space: "Space", caps_lock: "Caps Lock", insert: "Insert", pause: "Pause",
     };
@@ -103,11 +104,24 @@ const mock = (() => {
     duck_audio: { enabled: true, level: 0.1 },
     autostart: false,
     pill_mode: "on_demand",
+    model_idle_minutes: 30,
     dictionary: ["Aerra", "Tauri", "New York", "OpenRouter"],
     snippets: [
       { trigger: "мой имейл", text: "hello@example.com" },
       { trigger: "подпись", text: "С уважением,\nAlex" },
     ],
+    translate: {
+      model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null,
+      favorites: ["English (US)", "Russian"],
+      target: "English (US)",
+      style: "chat",
+      formality: "auto",
+      dictate_hotkey: { mode: "ptt", keys: ["alt_r"] },
+      text_keys: ["ctrl_l", "alt_l", "t"],
+      show_keys: ["ctrl_l", "alt_l", "y"],
+      next_keys: ["ctrl_l", "alt_l", "l"],
+      quick_keys: ["ctrl_l", "alt_l", "space"],
+    },
   };
 
   const now = Date.now() / 1000;
@@ -191,7 +205,15 @@ const mock = (() => {
       hardware:{gpu:"NVIDIA GeForce RTX 4050 Laptop GPU",ram_mb:16000,vram_mb:6144,threads:16,editor:"edit-ow-4",recognition:"parakeet-ultra"},
       gpu: { backend: "vulkan", name: "NVIDIA GeForce RTX 4050 Laptop GPU" },
       version: "2.0.0-dev",
+      translate_label: translateLabel(),
     };
+  }
+
+  const CODES = { "English (US)": "EN", "English (UK)": "EN", Russian: "RU", Ukrainian: "UK", Bulgarian: "BG", German: "DE", French: "FR", Spanish: "ES", Polish: "PL" };
+  function translateLabel() {
+    const t = settings.translate;
+    const tone = { normal: "Normal", chat: "Chat", raw: "Raw" }[t.style];
+    return (CODES[t.target] || t.target.slice(0, 2).toUpperCase()) + " · " + tone;
   }
 
   function setState(next, extra = {}) {
@@ -232,6 +254,13 @@ const mock = (() => {
       return settings;
     },
     get_status: () => status(),
+    list_translate_languages: () => ["Russian", "English (US)", "English (UK)", "Ukrainian", "Bulgarian", "Albanian", "Arabic", "Czech", "Danish", "Dutch", "French", "German", "Italian", "Japanese", "Polish", "Portuguese", "Spanish", "Turkish"],
+    replace_with_translation: () => null,
+    close_bubble: () => null,
+    // No server in the preview: the bubble falls back to the system voice.
+    speak_text: () => { throw { code: "network_error" }; },
+    quick_translate: ({ text }) => ({ translation: text.startsWith("Привет") ? "Hey, wanna hop on a call tomorrow?" : "Demo translation", detected: "Russian", target: settings.translate.target }),
+    close_quick: () => null,
     list_microphones: () => [
       { id: "mic-1", name: "Microphone (NVIDIA Broadcast)", is_default: true },
       { id: "mic-2", name: "Headset Microphone (HyperX Cloud II)", is_default: false },
@@ -240,6 +269,12 @@ const mock = (() => {
     start_mic_test: () => levelsOn(true),
     stop_mic_test: () => levelsOn(false),
     // Demo data: latencies are illustrative, the real list and numbers come from OpenRouter.
+    set_default_voice: ({voice}) => commands.update_settings({patch:{translate:{default_voice:voice}}}),
+    list_speech_models: () => [
+      {id:"google/gemini-2.5-pro-tts", name:"Google: Gemini 2.5 Pro TTS", format:"wav", voices:["Zephyr","Kore"]},
+      {id:"qwen/qwen3-tts-1.7b", name:"Qwen: Qwen3 TTS 1.7B", format:"mp3", voices:["vivian"]},
+      {id:"fish-audio/drama-3", name:"Fish Audio: Drama 3", format:"mp3", voices:[]},
+    ],
     list_cleanup_models: () => [{id:"~openai/gpt-luna-latest",name:"OpenAI: GPT Luna Latest"},{id:"anthropic/claude-sonnet-4.5",name:"Anthropic: Claude Sonnet 4.5"}],
     list_cloud_models: () => new Promise((r) => setTimeout(() => r([
       { id: "openai/whisper-large-v3-turbo", name: "Whisper Large V3 Turbo", price_label: null, latency_ms: 387 },

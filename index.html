@@ -13,12 +13,12 @@
   <meta property="og:description" content="See phrases as you speak or paste the full message when you finish. Download Aerra Voice and try local speech recognition.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="canonical" href="https://bapejkm.github.io/voice-typer-releases/">
-  <title>Aerra Voice | Voice typing for Windows and Mac</title>
-  <meta name="description" content="Dictate messages, notes and emails where you type. Aerra Voice for Windows and Mac can transcribe speech offline with Whisper or Parakeet.">
+  <title>Aerra Voice | Voice typing and translation for Windows and Mac</title>
+  <meta name="description" content="Aerra Voice is a free, open-source dictation and translation app for Windows and Mac. Dictate offline, translate in any app and reply in another language with one shortcut.">
   <meta name="theme-color" content="#070e1a">
   <link rel="icon" href="voice.svg" type="image/svg+xml">
   <link rel="preload" href="Geist-Variable.woff2" as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="styles.css?v=5">
+  <link rel="stylesheet" href="styles.css?v=6">
 </head>
 <body id="top">
   <div class="grain" aria-hidden="true"></div>
@@ -45,7 +45,7 @@
     <!-- ============ HERO ============ -->
     <section class="hero">
       <div class="hero-copy">
-        <p class="kicker reveal" style="--d:.05s">Voice typing for Windows and Mac</p>
+        <p class="kicker reveal" style="--d:.05s">Voice typing and translation for Windows and Mac</p>
         <h1 class="reveal" style="--d:.12s">
           Your voice is<br>the <em class="accent-word">keyboard<svg class="underline" viewBox="0 0 220 14" preserveAspectRatio="none" aria-hidden="true"><path d="M3 10 C 60 2, 160 2, 217 8" fill="none" stroke="var(--accent)" stroke-width="4" stroke-linecap="round"/></svg></em>
         </h1>
@@ -53,7 +53,7 @@
           Hold a key and speak. Aerra Voice types <strong>where your cursor is</strong>, from a quick reply in chat to a full email.
         </p>
         <div class="cta-row reveal" style="--d:.28s">
-          <a class="btn-primary" href="#downloads"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download 0.1.7</a>
+          <a class="btn-primary" href="#downloads"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>Download 0.1.24</a>
           <a class="btn-secondary" href="#tour">See the app <span aria-hidden="true">↓</span></a>
         </div>
         <p class="fineprint reveal" style="--d:.34s">Free offline dictation with Whisper or Parakeet.</p>
@@ -117,16 +117,19 @@
           <button type="button" aria-pressed="true" data-view="home" aria-controls="screen">
             <strong>Home</strong>Try your shortcut and find a recent dictation.
           </button>
-          <button type="button" aria-pressed="false" data-view="dictionary" aria-controls="screen">
-            <strong>Dictionary</strong>Save names and turn a spoken phrase into a full signature.
+          <button type="button" aria-pressed="false" data-view="quick" aria-controls="screen">
+            <strong>Translate window</strong>Type or paste, press Enter. Pinned languages stay on top.
           </button>
-          <button type="button" aria-pressed="false" data-view="text" aria-controls="screen">
-            <strong>Text settings</strong>Choose an editor and decide when your words appear.
+          <button type="button" aria-pressed="false" data-view="translate" aria-controls="screen">
+            <strong>Translation</strong>Pick your languages, the model, the tone and the voice.
+          </button>
+          <button type="button" aria-pressed="false" data-view="hotkeys" aria-controls="screen">
+            <strong>Hotkeys</strong>Give every command its own shortcut.
           </button>
         </div>
       </div>
       <a id="screen" href="assets/home.png" target="_blank" rel="noopener" aria-label="Open the Home screenshot at full size in a new tab">
-        <img src="assets/home.png" width="1440" height="1209" alt="Aerra Voice home screen showing the practice field and recent dictations" loading="lazy">
+        <img src="assets/home.png" width="1440" height="1678" alt="Aerra Voice home screen showing the practice field and recent dictations" loading="lazy">
       </a>
     </section>
 
@@ -168,6 +171,23 @@
           <p>Add a surname or product name to your dictionary. Save a sign-off as a snippet, then say “my signature” to insert the whole thing.</p>
           <div class="card-tag">Dictionary</div>
         </article>
+        <article class="card card-wide reveal-io">
+          <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M4 5h8M8 3v2M6 5c.5 3 2.5 5.5 5 7M10 5c-.6 3.4-2.8 6-6 8"/>
+            <path d="M13 21l4-9 4 9M14.5 18h5"/>
+          </svg>
+          <h3>Translate in any app</h3>
+          <p>Write a reply in your language and press one shortcut to swap it for the translation. Select a message to read it in yours, or open a small translate window from anywhere. Chat and Raw tones make it sound like a person wrote it. Uses the same models as <a href="https://translate.aerra.io/" target="_blank" rel="noopener">Aerra Translator</a>.</p>
+          <div class="card-tag">Translation</div>
+        </article>
+        <article class="card reveal-io">
+          <svg class="card-icon" viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="9" y="3" width="6" height="11" rx="3"/>
+            <path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>
+          </svg>
+          <h3>Speak, paste the translation</h3>
+          <p>Hold Right Alt on Windows and talk in your own language. The translated text lands where your cursor is.</p>
+        </article>
       </div>
     </section>
 
@@ -198,15 +218,15 @@
       <div class="glow glow-outro" aria-hidden="true"></div>
       <img width="58" height="58" src="voice.svg" alt="">
       <h2>Downloads</h2>
-      <p>Version 0.1.7 for Windows x64 and Apple silicon Macs running macOS 13.3 or later. The Windows installer is unsigned. Apple has not notarized the Mac preview.</p>
+      <p>Version 0.1.24 for Windows x64 and Apple silicon Macs running macOS 13.3 or later. The Windows installer is unsigned. Apple has not notarized the Mac preview.</p>
       <div class="cta-row">
-        <a class="btn-primary btn-big" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.7/AerraVoiceSetup-0.1.7.exe">
+        <a class="btn-primary btn-big" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.24/AerraVoiceSetup-0.1.24.exe">
           <svg viewBox="0 0 16 16" width="17" height="17" fill="currentColor" aria-hidden="true">
             <path d="M0 2.3 6.5 1.4v6.3H0V2.3zM7.3 1.3 16 0v7.7H7.3V1.3zM0 8.5h6.5v6.3L0 13.9V8.5zm7.3 0H16V16l-8.7-1.2V8.5z"/>
           </svg>
           Windows x64 · EXE
         </a>
-        <a class="btn-ghost" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.7/AerraVoice-0.1.7-macOS-arm64.dmg">
+        <a class="btn-ghost" href="https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.24/AerraVoice-0.1.24-macOS-arm64.dmg">
           <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
             <path d="M11.6 8.5c0-1.6 1.3-2.4 1.4-2.4-.8-1.1-2-1.3-2.4-1.3-1-.1-2 .6-2.5.6-.5 0-1.3-.6-2.1-.6-1.1 0-2.1.6-2.7 1.6-1.1 2-.3 4.9.8 6.5.6.8 1.2 1.7 2.1 1.7.8 0 1.1-.5 2.1-.5s1.3.5 2.1.5c.9 0 1.5-.8 2-1.6.6-.9.9-1.8.9-1.9 0 0-1.7-.7-1.7-2.6zM10 3.6c.4-.5.7-1.3.6-2-.6 0-1.4.4-1.8 1-.4.4-.8 1.2-.7 1.9.7.1 1.4-.4 1.9-.9z"/>
           </svg>
@@ -220,7 +240,11 @@
   <footer class="footer">
     <a class="footer-brand" href="#top"><img src="voice.svg" width="24" height="24" alt="">Aerra Voice</a>
     <span class="footer-sep" aria-hidden="true"></span>
-    <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.7" aria-label="GitHub releases" target="_blank" rel="noopener">Release notes ↗</a>
+    <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.24" aria-label="GitHub releases" target="_blank" rel="noopener">Release notes ↗</a>
+    <span class="footer-sep" aria-hidden="true"></span>
+    <span class="footer-author">Made by Herman Maliarenko:
+      <a href="https://github.com/BapeJKM" target="_blank" rel="noopener">GitHub</a> ·
+      <a href="https://www.linkedin.com/in/herman-maliarenko" target="_blank" rel="noopener">LinkedIn</a></span>
   </footer>
 
   <script src="script.js?v=5"></script>

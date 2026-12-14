@@ -1,0 +1,17 @@
+{
+  "identifier": "bubble",
+  "windows": ["bubble"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "core:window:allow-set-size",
+    "allow-get-settings",
+    "allow-set-default-voice",
+    "allow-copy-text",
+    "allow-replace-with-translation",
+    "allow-close-bubble",
+    "allow-speak-text",
+    "core:window:allow-start-dragging",
+    "core:window:allow-start-resize-dragging"
+  ]
+}

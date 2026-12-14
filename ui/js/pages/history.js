@@ -27,7 +27,7 @@ export function historyPage(app) {
     groups = Array.from(byDay, ([label, entries]) => {
       const list = dictationList(app, entries, { onDelete: load, withTime: "time" });
       const el = h("div", null, h("h3.day", null, label), list);
-      const rows = entries.map((item, i) => ({ node: list.children[i], text: item.text.toLowerCase() }));
+      const rows = entries.map((item, i) => ({ node: list.children[i], text: (item.text + " " + (item.source_text || "")).toLowerCase() }));
       return { el, rows };
     });
     empty.textContent = t(items.length ? "history_no_results" : "history_empty");

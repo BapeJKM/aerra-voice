@@ -16,6 +16,11 @@ extern "C" {
 extern "C" fn av_cancelled(flag: &AtomicBool) -> bool {
     flag.load(Ordering::Acquire)
 }
+/// The layout hint is Windows-only for now: macOS keeps auto-detect.
+pub fn keyboard_langid(_window: usize) -> Option<u16> {
+    None
+}
+
 pub fn foreground() -> Option<usize> {
     let pid = unsafe { av_front() };
     (pid != 0).then_some(pid)
@@ -55,6 +60,17 @@ pub fn copy_if_active(_owner: usize, text: &str, cancelled: &AtomicBool) -> Resu
     }
     output(0, text, 0, true, cancelled)
 }
+/// macOS keeps the live draft: no Backspace replay there yet.
+pub fn replace_typed(
+    _owner: usize,
+    _target: Option<usize>,
+    _typed: &str,
+    _text: &str,
+    _cancelled: &AtomicBool,
+) -> Result<()> {
+    Err("injection_failed")
+}
+
 pub fn type_live(target: Option<usize>, text: &str, cancelled: &AtomicBool) -> Result<()> {
     let pid = target.ok_or("injection_focus_failed")?;
     for ch in text.chars() {
@@ -102,3 +118,14 @@ pub(crate) fn paste_current(owner: usize, target: usize, text: &str) -> Result<(
         &AtomicBool::new(false),
     )
 }
+
+/// Translate mode reads selections on Windows only for now.
+pub fn wait_for_modifiers_released(_: std::time::Duration) -> bool {
+    true
+}
+
+pub fn copy_selection(_owner: usize, _select_all: bool, _cancelled: &AtomicBool) -> Result<Option<String>> {
+    Err("unsupported")
+}
+
+pub fn collapse_selection() {}
