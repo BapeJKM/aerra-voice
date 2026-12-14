@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://voice.aerra.io/">Website</a> &nbsp;·&nbsp;
-  <a href="#download-0124">Download</a> &nbsp;·&nbsp;
+  <a href="#download-0128">Download</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
@@ -12,7 +12,7 @@
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
 
-The same app translates. Select a message you received and read it in your language. Write your reply in your own language and press one shortcut to replace it with the translation. Or skip the keyboard: speak in your language and Aerra Voice pastes the translated text. No browser tab, no copying into a chat with an AI model and back.
+On Windows, select a message and press **Left Ctrl + Left Shift + W** to read it in your language. Type your reply, select it and press **Left Ctrl + Left Shift + Q** to replace it with the translation. On either platform, you can also dictate a reply in your language and paste it in another.
 
 Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
 
@@ -25,7 +25,7 @@ Speech recognition runs on your computer and works offline. Translation and read
 
 The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28) list file checksums.
 
-## What you get in one app
+## Windows shortcuts
 
 | You want to | Do this | Default keys on Windows |
 | :--- | :--- | :--- |
@@ -121,9 +121,9 @@ Aerra Voice is free. OpenRouter bills your account for each translation and read
 <details>
 <summary><strong>How do I update?</strong></summary>
 
-On Windows, from 0.1.25 on, the app updates itself. It checks for a new version shortly after it starts and every few hours. When one is out, Home shows it with an **Update** button: the app downloads the installer, checks its signature, installs it and restarts. You can also check by hand in **Settings > About**.
+On Windows, version 0.1.25 and later check for updates automatically. Click **Update** on Home to install the new version and restart Aerra Voice. To check manually, open **Settings > About**.
 
-Versions up to 0.1.24 have no automatic updates. Install the current version over them once, and later versions arrive on their own. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
+Versions up to 0.1.24 have no automatic updates. Install the current version over them once, then use **Update** on Home for future versions. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
 
 </details>
 
@@ -133,7 +133,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Source ZIPs for each platform are attached to the [0.1.28 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28).
+Download `AerraVoice-0.1.28-source.zip` for both Windows and macOS from the [0.1.28 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 
