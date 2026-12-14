@@ -4,6 +4,7 @@ import { invoke, bufferedEvents, isMock } from "./ipc.js";
 import { t, setLanguage, getLanguage, errorText } from "./i18n.js";
 import { h, icon } from "./dom.js";
 import { isLong, startCountdown } from "./eta.js";
+import { noticeHotkeys } from "./hotkey-notice.js";
 import { homePage } from "./pages/home.js";
 import { historyPage } from "./pages/history.js";
 import { dictionaryPage } from "./pages/dictionary.js";
@@ -213,4 +214,5 @@ function toastError(e) {
   toast(errorText(e), "error");
 }
 
+noticeHotkeys(() => app.settings, () => toast(t("hotkey_in_app")));
 start();

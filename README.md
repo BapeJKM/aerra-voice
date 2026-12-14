@@ -7,7 +7,7 @@
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27">Release notes</a>
+  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -16,14 +16,14 @@ The same app translates. Select a message you received and read it in your langu
 
 Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
 
-## Download 0.1.27
+## Download 0.1.28
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.27/AerraVoiceSetup-0.1.27.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.27/AerraVoice-0.1.27-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.28/AerraVoiceSetup-0.1.28.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.28/AerraVoice-0.1.28-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28) list file checksums.
 
 ## What you get in one app
 
@@ -37,7 +37,7 @@ The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Ma
 | Translate something quickly | Open the translate window, type, paste or dictate with the microphone, press Enter | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>T</kbd> |
 | Switch the target language | Jump to the next language in My languages | <kbd>Left Ctrl</kbd> + <kbd>Left Shift</kbd> + <kbd>E</kbd> |
 
-Every shortcut has its own **Change** button on the **Hotkeys** page. If a combination is already taken, Aerra Voice names the command that uses it.
+Every shortcut has its own **Change** button on the **Hotkeys** page. If a combination is already taken, Aerra Voice names the command that uses it. Shortcuts work in the apps you write in. Inside the Aerra Voice window they show a short note instead.
 
 [![Home with the dictation shortcut, word counts and recent dictations](assets/home.png)](assets/home.png)
 
@@ -133,7 +133,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Source ZIPs for each platform are attached to the [0.1.27 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.27).
+Source ZIPs for each platform are attached to the [0.1.28 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 

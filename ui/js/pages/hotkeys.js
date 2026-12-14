@@ -1,6 +1,7 @@
 import { invoke, listen, keyLabel } from "../ipc.js";
 import { t } from "../i18n.js";
 import { h, keycaps, segmented } from "../dom.js";
+import { keyId } from "../hotkey-notice.js";
 
 const translationActions = [
   ["quick_keys", "tr_key_quick"],
@@ -104,18 +105,6 @@ export function hotkeysPage(app) {
   render();
   const off = app.on(kind => { if (kind === "settings") render(); });
   return {el, dispose() { off(); lifetime.abort(); }};
-}
-
-function keyId(code) {
-  if (/^Key[A-Z]$/.test(code)) return code.slice(3).toLowerCase();
-  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
-  if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code.toLowerCase();
-  return ({
-    ControlLeft: "ctrl_l", ControlRight: "ctrl_r", AltLeft: "alt_l", AltRight: "alt_r",
-    ShiftLeft: "shift_l", ShiftRight: "shift_r", MetaLeft: "win_l", MetaRight: "win_r",
-    ArrowUp: "up", ArrowDown: "down", ArrowLeft: "left", ArrowRight: "right",
-    Space: "space", CapsLock: "caps_lock", Insert: "insert", Pause: "pause",
-  })[code];
 }
 
 function prefixWarning(keys) {

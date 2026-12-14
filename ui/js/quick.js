@@ -6,6 +6,7 @@ import { invoke, listen, isMock } from "./ipc.js";
 import { t, setLanguage, errorText } from "./i18n.js";
 import { labelHandles } from "./translator-window.js";
 import { h, iconButton } from "./dom.js";
+import { noticeHotkeys } from "./hotkey-notice.js";
 import { picker } from "./picker.js";
 import { translationPicker, DEFAULT_TRANSLATE_MODEL, speechUrl, builtInVoice } from "./translate-models.js";
 
@@ -413,6 +414,8 @@ document.addEventListener("keydown", (e) => {
   // Esc inside an open picker closes the picker only.
   if (e.key === "Escape" && !document.querySelector(".picker-panel:not([hidden])")) close();
 });
+noticeHotkeys(() => settings, () => showHintError({ code: "hotkey_in_app" }));
+
 // A click into another app closes the window, like a launcher. Not while its microphone records:
 // the recording indicator appearing takes the focus for a moment, and closing would cancel.
 window.addEventListener("blur", () => {

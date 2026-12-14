@@ -362,6 +362,7 @@ const ru = {
   dictation_busy: "Предыдущая запись ещё обрабатывается.",
   hotkey_printable: "Первый символ может попасть в текст. Чтобы этого избежать, выберите сочетание с Ctrl или Alt и нажимайте их первыми.",
   hotkey_order: "Нажимайте букву, цифру или пробел последними, иначе они могут попасть в текст.",
+  hotkey_in_app: "Горячие клавиши не работают внутри окна Aerra Voice. Перейдите в другое приложение и нажмите их там.",
   hotkey_hint: "Зажмите до трёх клавиш вместе, затем отпустите. Esc отменяет выбор.",
   hotkey_change: "Изменить",
 
@@ -773,6 +774,7 @@ const en = {
   dictation_busy: "The previous recording is still processing.",
   hotkey_printable: "The first character may appear in your text. To avoid this, use a shortcut with Ctrl or Alt and hold it first.",
   hotkey_order: "Press the letter, number or space last to avoid typing an extra character.",
+  hotkey_in_app: "Hotkeys do not work inside the Aerra Voice window. Switch to another app and press them there.",
   hotkey_hint: "Hold up to three keys together, then release them. Esc cancels.",
   hotkey_change: "Change",
   s_text: "Text output",
@@ -1171,6 +1173,7 @@ const uk = {
   dictation_busy: "Попередній запис ще обробляється.",
   hotkey_printable: "Перший символ може потрапити в текст. Щоб уникнути цього, виберіть комбінацію з Ctrl або Alt і натискайте їх першими.",
   hotkey_order: "Натискайте літеру, цифру або пробіл останніми, інакше вони можуть потрапити в текст.",
+  hotkey_in_app: "Гарячі клавіші не працюють усередині вікна Aerra Voice. Перейдіть в іншу програму і натисніть їх там.",
   hotkey_hint: "Затисніть до трьох клавіш разом, потім відпустіть. Esc скасовує вибір.",
   hotkey_change: "Змінити",
   s_text: "Вставлення тексту",
