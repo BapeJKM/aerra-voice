@@ -1,62 +1,114 @@
 // History: filter by action, search, grouped by day, copy, delete, clear all with an inline confirm.
 
+import { selectionIn, studyPanel } from "../captions/study.js";
+import { picker } from "../picker.js";
 import { invoke } from "../ipc.js";
 import { t, getLanguage } from "../i18n.js";
 import { h, icon, segmented } from "../dom.js";
 import { dictationList, dayLabel, FILTERS } from "./list.js";
 
 export function historyPage(app) {
-  let groups = [];
+  // Search all loaded text, but create controls only as rows approach the viewport.
+  const batchSize = 32;
+  let records = [], matches = [], rendered = 0, lastDay, lastList;
+  const more = h("button.btn.small", { type:"button", hidden:true, onclick: () => {
+    if (rendered < matches.length) return appendBatch();
+    count += 500;
+    load(true);
+  } }, t("history_more"));
+  const observer = new IntersectionObserver(entries => {
+    if (entries.some(e => e.isIntersecting) && more.isConnected && rendered < matches.length) appendBatch();
+  }, { rootMargin: "600px 0px" });
+  let hasMore = false;
+  let count = 500;
+  const options = ["day", "week", "month", "forever"].map(value => ({ value, label: t("keep_" + value) }));
+  const current = () => app.settings.translation_retention || "forever";
+  const confirm = h("div.confirm");
+  const keep = picker({
+    label: t("keep_translations"), value: current(), options, width: 180,
+    onChange(value) {
+      confirm.replaceChildren();
+      const save = async () => {
+        confirm.replaceChildren();
+        await app.update({ translation_retention: value });
+        keep.setOptions(options, current());
+        load();
+      };
+      if (options.findIndex(o => o.value === value) >= options.findIndex(o => o.value === current())) return save();
+      const cancel = () => { confirm.replaceChildren(); keep.setOptions(options, current()); };
+      confirm.replaceChildren(h("span", null, t("keep_confirm", { v: t("keep_" + value) })),
+        h("button.btn.small", { type: "button", onclick: cancel }, t("cancel")),
+        h("button.btn.small.danger", { type: "button", onclick: save }, t("delete")));
+    },
+  });
   let revision = 0;
   const empty = h("p.empty", { hidden: true });
   const body = h("div");
-  const search = h("input.input", { type: "search", placeholder: t("history_search"), "aria-label": t("history_search"), oninput: filter });
+  const search = h("input.input", { type: "search", placeholder: t("history_search"), "aria-label": t("history_search"), oninput: () => filter() });
   const actions = h("div.confirm");
   let kind = "all";
   const tabs = segmented(Object.keys(FILTERS).map((value) => ({ value, label: t("filter_" + value) })), kind,
     (value) => { kind = value; filter(); }, t("filter_label"));
 
-  async function load() {
+  async function load(extend = false) {
     const request = ++revision;
-    const items = await invoke("get_history", { limit: 500 });
+    let items;
+    try { items = await invoke("get_history", { limit: count + 1 }); }
+    catch (e) { app.toastError(e); return; }
     if (request !== revision) return;
-    const lang = getLanguage();
-    const byDay = new Map();
-    for (const item of items) {
-      const label = dayLabel(item.ts, lang);
-      if (!byDay.has(label)) byDay.set(label, []);
-      byDay.get(label).push(item);
-    }
-    groups = Array.from(byDay, ([label, entries]) => {
-      const list = dictationList(app, entries, { onDelete: load, withTime: "time" });
-      const el = h("div", null, h("h3.day", null, label), list);
-      const rows = entries.map((item, i) => ({ node: list.children[i], item, text: (item.text + " " + (item.source_text || "")).toLowerCase() }));
-      return { el, rows };
-    });
+    hasMore = items.length > count;
+    if (hasMore) items.pop();
+    // A concurrent edit can change the page boundary. Only append when the
+    // previous page is still the exact prefix of the refreshed data.
+    const append = extend && items.length >= records.length &&
+      records.every(({item}, i) => item.id === items[i].id && item.text === items[i].text &&
+        item.ts === items[i].ts && item.source_text === items[i].source_text);
+    records = items.map(item => ({
+      item, text: (item.text + " " + (item.source_text || "")).toLowerCase(),
+    }));
     empty.textContent = t(items.length ? "history_no_results" : "history_empty");
-    body.replaceChildren(...groups.map((group) => group.el), empty);
-    filter();
+    filter(Math.max(batchSize, rendered), append);
   }
 
-  function filter() {
-    const query = search.value.trim().toLowerCase();
-    let any = false;
-    for (const { el, rows } of groups) {
-      let visible = false;
-      for (const { node, item, text } of rows) {
-        const match = text.includes(query) && FILTERS[kind](item);
-        if (node.hidden === match) node.hidden = !match;
-        visible ||= match;
+  function appendBatch(limit = batchSize) {
+    observer.disconnect();
+    const end = Math.min(matches.length, rendered + limit);
+    const lang = getLanguage();
+    while (rendered < end) {
+      const first = rendered;
+      const day = new Date(matches[first].ts * 1000).setHours(0, 0, 0, 0);
+      do { rendered++; } while (rendered < end &&
+        new Date(matches[rendered].ts * 1000).setHours(0, 0, 0, 0) === day);
+      const list = dictationList(app, matches.slice(first, rendered), { onDelete: load, withTime: "time" });
+      if (lastDay === day) lastList.append(...Array.from(list.children));
+      else {
+        lastDay = day;
+        lastList = list;
+        body.append(h("div", null, h("h3.day", null, dayLabel(matches[first].ts, lang)), list));
       }
-      el.hidden = !visible;
-      any ||= visible;
     }
-    empty.hidden = any;
+    more.hidden = !hasMore && rendered >= matches.length;
+    if (rendered < matches.length) observer.observe(more);
+  }
+
+  function filter(limit = batchSize, append = false) {
+    const query = search.value.trim().toLowerCase();
+    matches = records.filter(({item, text}) => text.includes(query) && FILTERS[kind](item)).map(r => r.item);
+    if (append) {
+      appendBatch();
+      renderActions();
+      return;
+    }
+    rendered = 0;
+    lastDay = lastList = null;
+    body.replaceChildren(empty);
+    empty.hidden = matches.length > 0;
+    appendBatch(limit);
     renderActions();
   }
 
   function renderActions(confirming = false) {
-    if (!groups.length) { actions.replaceChildren(); return; }
+    if (!records.length) { actions.replaceChildren(); return; }
     actions.replaceChildren(...(confirming
       ? [
           h("span", null, t("history_clear_confirm")),
@@ -70,15 +122,39 @@ export function historyPage(app) {
   }
 
   load();
-  const off = app.on((kind) => { if (kind === "dictation") load(); });
+  const off = app.on((kind) => { if (kind === "dictation" || kind === "history_expired") load(); });
 
   const el = h("div.page", null,
     h("div.page-head", null,
       h("h1", null, t("history_title")),
       h("div.search", null, icon("search"), search)),
-    h("div.filter-row", null, tabs),
-    h("section.box", null, body),
-    actions);
+    h("div.filter-row.history-filters", null, tabs, actions),
+    h("div.history-policy", null, h("span", null, t("keep_translations")), keep.el, confirm),
+    h("section.box", null, body), more);
 
-  return { el, dispose() { revision++; off(); } };
+  let study;
+  function closeStudy() {
+    study?.dispose();
+    study?.el.remove();
+    study = null;
+  }
+  function select(event) {
+    if (!event.target.closest(".item-text,.item-source") && event.type==="mouseup") return;
+    if (event.target.closest(".cc-study,.item-actions")) return;
+    if (navigator.platform.startsWith("Mac")) return;
+    const row = getSelection()?.anchorNode?.parentElement?.closest(".item-text,.item-source");
+    if (!row || !body.contains(row)) return;
+    const picked = selectionIn(row);
+    if (!picked) return;
+    closeStudy();
+    study = studyPanel(closeStudy);
+    row.closest(".item").append(study.el);
+    study.select(picked);
+    study.el.scrollIntoView({block:"nearest"});
+  }
+  body.addEventListener("mouseup",select);
+  body.addEventListener("keyup",select);
+  const removed = new MutationObserver(() => { if (study && !study.el.isConnected) closeStudy(); });
+  removed.observe(body,{childList:true,subtree:true});
+  return { el, dispose() { removed.disconnect(); closeStudy(); revision++; observer.disconnect(); off(); } };
 }

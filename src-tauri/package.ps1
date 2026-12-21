@@ -38,17 +38,36 @@ try {
         $signing[$name] = [Environment]::GetEnvironmentVariable($name)
         [Environment]::SetEnvironmentVariable($name, $null)
     }
-    cargo build --locked --release --no-default-features --features cpu-worker --bin aerra-voice-cpu --manifest-path src-tauri/Cargo.toml
-    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $env:CMAKE_PROJECT_INCLUDE = (Join-Path $PSScriptRoot 'whisper-x64.cmake').Replace('\','/')
+    # Keep packaged Whisper separate from cached developer builds without x64 kernels.
+    $native, $avx, $avx2 = $env:GGML_NATIVE, $env:GGML_AVX, $env:GGML_AVX2
+    try {
+        $env:GGML_NATIVE = 'OFF'
+        $env:GGML_AVX = 'ON'
+        $env:GGML_AVX2 = 'ON'
+        cargo build --locked --release --config 'profile.release.package.whisper-rs-sys.codegen-units=1' --no-default-features --features cpu-worker --bin aerra-voice-cpu --manifest-path src-tauri/Cargo.toml
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    } finally {
+        $env:GGML_NATIVE, $env:GGML_AVX, $env:GGML_AVX2 = $native, $avx, $avx2
+    }
     cargo build --locked --release --manifest-path src-tauri/Cargo.toml --features custom-protocol
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+    $worker = Join-Path $release 'aerra-voice-cpu.exe'
+    $probe = Start-Process -FilePath $worker -ArgumentList '--whisper-avx-level' -Wait -PassThru -WindowStyle Hidden
+    if ($probe.ExitCode -ne 2) {
+        throw 'Missing Whisper AVX2 kernels. Rebuild with a fresh TargetDirectory.'
+    }
 
     $runtimeHashes = @{
         'onnxruntime.dll' = '7F66F939A881BAF4F46A2216496798EDF4A1429878B646D12674AA62F27D8A25'
         'onnxruntime_providers_shared.dll' = '551D0E1FE4C227D8542314BA718D52F4379E0C7BFE729A37C59833A884E27B4D'
-        'sherpa-onnx-c-api.dll' = '31E8F5556639C8688DEE865499F7684F40751BF4B7FFBC506BFDD5D1181991E4'
+        # Our patched build, not the upstream DLL that cargo puts into the release folder.
+        'sherpa-onnx-c-api.dll' = '98284920CF4A47091D1FA43D1221CEA9AC07CE0DD9C0E6DC0F4422F400EDDDB3'
     }
     $resources = @{ (Join-Path $release 'aerra-voice-cpu.exe') = 'aerra-voice-cpu.exe' }
+    $resources[(Join-Path $PSScriptRoot 'installer/register-tab.ps1')] = 'register-tab.ps1'
+    $resources[(Join-Path $PSScriptRoot 'data/layout-NOTICE.txt')] = 'layout-NOTICE.txt'
     . (Join-Path $PSScriptRoot 'editor-runtime.ps1')
     foreach ($file in (Get-ChildItem -LiteralPath $editor -File)) {
         if ($file.Name -in $editorFiles.Name -or $file.Name -eq 'LICENSE-llama.cpp') {
@@ -56,7 +75,7 @@ try {
         }
     }
     foreach ($name in $runtimeHashes.Keys) {
-        $dll = Join-Path $release $name
+        $dll = Join-Path $(if ($name -eq 'sherpa-onnx-c-api.dll') { Join-Path $PSScriptRoot 'sherpa' } else { $release }) $name
         if (!(Test-Path -LiteralPath $dll -PathType Leaf) -or
             (Get-FileHash -LiteralPath $dll -Algorithm SHA256).Hash -ne $runtimeHashes[$name]) {
             throw "Missing or unexpected sherpa-onnx 2.0.4 runtime: $dll"

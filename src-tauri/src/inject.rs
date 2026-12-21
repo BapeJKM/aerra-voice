@@ -408,9 +408,26 @@ fn read_text(clipboard: &Clipboard) -> Option<String> {
 /// clipboard back. `None` when Ctrl+C changed nothing within 300 ms.
 pub fn copy_selection(
     owner: usize,
+    source: Option<usize>,
     select_all: bool,
     cancelled: &AtomicBool,
 ) -> Result<Option<String>, &'static str> {
+    let mut selected = false;
+    copy_selection_checked(owner, source, select_all.then_some(&mut selected), cancelled, &|| true)
+}
+
+pub fn copy_selection_checked(
+    owner: usize,
+    source: Option<usize>,
+    select_all: Option<&mut bool>,
+    cancelled: &AtomicBool,
+    still_safe: &dyn Fn() -> bool,
+) -> Result<Option<String>, &'static str> {
+    let check = || {
+        if cancelled.load(Ordering::Acquire) { return Err("cancelled"); }
+        if !still_safe() || foreground() != source { return Err("focus_lost"); }
+        Ok(())
+    };
     // A paste still settling needs its restore first, or our snapshot would hold the paste.
     let settle = Instant::now() + Duration::from_millis(1200);
     while !restore_clipboard(false) && Instant::now() < settle {
@@ -421,11 +438,14 @@ pub fn copy_selection(
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled");
     }
-    let before = unsafe { GetClipboardSequenceNumber() };
-    if select_all {
+    if let Some(selected) = select_all {
+        check()?;
         send(&chord(u16::from(b'A')))?;
+        *selected = true;
         thread::sleep(Duration::from_millis(40));
     }
+    check()?;
+    let before = unsafe { GetClipboardSequenceNumber() };
     send(&chord(u16::from(b'C')))?;
     let deadline = Instant::now() + COPY_WAIT;
     while unsafe { GetClipboardSequenceNumber() } == before && Instant::now() < deadline {
@@ -454,7 +474,10 @@ pub fn copy_selection(
     if clipboard.replace(&mut copy).is_err() {
         drop(clipboard);
         park_restore(owner, previous);
+    } else {
+        drop(clipboard);
     }
+    check()?;
     Ok(text)
 }
 
@@ -538,6 +561,23 @@ fn send(keys: &[INPUT]) -> Result<(), &'static str> {
         .ok_or(ERROR)
 }
 
+/// One keyboard batch for a verified text range. No clipboard access.
+#[cfg(feature = "desktop")]
+pub(crate) fn replace_word(window: usize, text: &str, still_current: impl FnOnce() -> bool) -> bool {
+    // Mapped characters are one-to-one. Select and replace in a single batch
+    // so no physical key can arrive in the middle of a synthetic selection.
+    let mut batch = vec![key(VK_SHIFT, 0, 0)];
+    for _ in text.chars() {
+        batch.extend([
+            key(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY),
+            key(VK_LEFT, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP),
+        ]);
+    }
+    batch.push(key(VK_SHIFT, 0, KEYEVENTF_KEYUP));
+    let result = type_text(text, |keys| { batch.extend_from_slice(keys); Ok(()) });
+    result.is_ok() && foreground() == Some(window) && still_current() && send(&batch).is_ok()
+}
+
 fn type_text(
     text: &str,
     mut send_character: impl FnMut(&[INPUT]) -> Result<(), &'static str>,
@@ -592,6 +632,7 @@ pub fn replace_typed(
     typed: &str,
     text: &str,
     cancelled: &AtomicBool,
+    verify: &dyn Fn() -> bool,
 ) -> Result<(), &'static str> {
     // Ctrl still held from the hotkey would turn Shift+Left into word selection.
     if !wait_for_modifiers_released(Duration::from_millis(1500)) {
@@ -606,6 +647,8 @@ pub fn replace_typed(
             Ok(())
         }
     };
+    check()?;
+    if !verify() { return Err("focus_lost"); }
     check()?;
     let count = typed.chars().count();
     send(&[key(VK_SHIFT, 0, 0)])?;
@@ -624,9 +667,11 @@ pub fn replace_typed(
     let _ = send(&[key(VK_SHIFT, 0, KEYEVENTF_KEYUP)]);
     selecting?;
     thread::sleep(Duration::from_millis(40));
-    let selected = copy_selection(owner, false, cancelled);
+    let selected = copy_selection_checked(owner, target, None, cancelled, verify);
     let matches = matches!(&selected, Ok(Some(s)) if same_draft(s, typed));
     if !matches {
+        if foreground() != target || !verify() { return Err("focus_lost"); }
+        check()?;
         // Right collapses the selection to its end: the caret goes back where it was.
         let _ = send(&[
             key(VK_RIGHT, 0, KEYEVENTF_EXTENDEDKEY),
@@ -637,7 +682,11 @@ pub fn replace_typed(
     }
     check()?;
     // Pasting replaces the selection.
-    inject(owner, target, text, OutputMode::Paste, false, cancelled)
+    paste_prompt(owner, target.ok_or("focus_lost")?, text, false, cancelled, verify)
+}
+
+pub(crate) fn clipboard_sequence() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
 }
 
 pub fn inject(
@@ -651,7 +700,7 @@ pub fn inject(
     if cancelled.load(Ordering::Acquire) {
         return Err("cancelled");
     }
-    let original = unsafe { GetClipboardSequenceNumber() };
+    let mut original = clipboard_sequence();
     if !target.is_some_and(focus) {
         if keep && mode == OutputMode::Paste {
             copy_checked(owner, text, cancelled, Some(original))?;
@@ -687,7 +736,7 @@ pub fn inject(
         }
         return Ok(());
     }
-    paste(owner, target, text, keep, cancelled, original)
+    paste(owner, target, text, keep, cancelled, &mut original, || true)
 }
 
 #[cfg(feature = "desktop")]
@@ -701,8 +750,44 @@ pub(crate) fn paste_current(owner: usize, hwnd: usize, text: &str) -> Result<(),
         text,
         false,
         &AtomicBool::new(false),
-        unsafe { GetClipboardSequenceNumber() },
+        &mut clipboard_sequence(),
+        || true,
     )
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn paste_dictation(
+    owner: usize,
+    target: Option<usize>,
+    text: &str,
+    keep: bool,
+    cancelled: &AtomicBool,
+    original: &mut u32,
+    valid: Option<&dyn Fn() -> bool>,
+    verify: impl Fn() -> bool,
+) -> Result<(), &'static str> {
+    if cancelled.load(Ordering::Acquire) { return Err("cancelled"); }
+    let permitted = || valid.is_none_or(|f| f());
+    if !permitted() { return Err("context_expired"); }
+    if target.is_none() || foreground() != target || !verify() {
+        if keep && valid.is_none() { copy_checked(owner, text, cancelled, Some(*original))?; }
+        return Err("injection_focus_changed");
+    }
+    let mut revoked = false;
+    let result = paste(owner, target, text, keep, cancelled, original, || {
+        // The field check may block on UI Automation. Recheck permission after it.
+        if !verify() { return false; }
+        revoked = !permitted();
+        !revoked
+    });
+    // The verifier runs before SendInput. Never retry a dispatched paste.
+    if revoked { Err("context_expired") } else { result }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn paste_prompt(owner: usize, window: usize, text: &str, keep: bool,
+    cancelled: &AtomicBool, verify: impl FnOnce() -> bool) -> Result<(), &'static str> {
+    paste(owner, Some(window), text, keep, cancelled, &mut clipboard_sequence(), verify)
 }
 
 fn paste(
@@ -711,7 +796,8 @@ fn paste(
     text: &str,
     keep: bool,
     cancelled: &AtomicBool,
-    original: u32,
+    original: &mut u32,
+    verify: impl FnOnce() -> bool,
 ) -> Result<(), &'static str> {
     let tag = PasteTag::new()?;
     let mut data = [
@@ -721,7 +807,7 @@ fn paste(
     ];
     let mut pending = RESTORE.lock().expect("restore lock");
     let clipboard = Clipboard::open(owner)?;
-    check_write(cancelled, Some(original), unsafe {
+    check_write(cancelled, Some(*original), unsafe {
         GetClipboardSequenceNumber()
     })?;
     let previous = if pending
@@ -748,6 +834,9 @@ fn paste(
         }
         return Err(code);
     }
+    // Advance the retry token only while the clipboard is locked and we own
+    // this write. check_write also recognizes the matching delayed restore.
+    *original = clipboard_sequence();
     *pending = previous.map(|previous| Restore {
         owner,
         version: ClipboardVersion::Temporary(tag),
@@ -761,6 +850,8 @@ fn paste(
         Err("cancelled")
     } else if foreground() != target {
         Err("injection_focus_changed")
+    } else if !verify() {
+        Err("focus_lost")
     } else if !Clipboard::open(owner).is_ok_and(|clipboard| clipboard.has_tag(tag)) {
         Err("clipboard_changed")
     } else if cancelled.load(Ordering::Acquire) {
@@ -808,10 +899,10 @@ mod tests {
         inject(owner, window, "Prefix kept. ", OutputMode::Paste, false, &flag).unwrap();
         inject(owner, window, "helo wrld this is draft", OutputMode::Paste, false, &flag).unwrap();
         thread::sleep(Duration::from_millis(500));
-        let result = replace_typed(owner, window, "helo wrld this is draft", "Hello world, this is the draft.", &flag);
+        let result = replace_typed(owner, window, "helo wrld this is draft", "Hello world, this is the draft.", &flag, &|| true);
         thread::sleep(Duration::from_millis(600));
         send(&chord(u16::from(b'A'))).unwrap();
-        let all = copy_selection(owner, false, &flag).unwrap();
+        let all = copy_selection(owner, window, false, &flag).unwrap();
         // Leave Notepad empty so nothing is restored next time.
         send(&[key(0x2E, 0, 0), key(0x2E, 0, KEYEVENTF_KEYUP)]).unwrap();
         thread::sleep(Duration::from_millis(200));

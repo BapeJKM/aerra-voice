@@ -262,7 +262,7 @@ function render(payload) {
   copyBtn.textContent = t("bubble_copy");
   fit();
   // Auto-read: a new translation is read at once (the window allows audio without a click).
-  if (prefs.auto && payload.translation) startReading(payload.translation, payload.target);
+  if (prefs.auto && speech.local_model === null && payload.engine === "openrouter" && payload.translation) startReading(payload.translation, payload.target);
 }
 
 copyBtn.addEventListener("click", async () => {
@@ -291,6 +291,7 @@ async function start() {
     if (["speech_model","speech_voice","speech_format","default_voice"].some(k => speech[k] !== next[k])) stopReading();
     document.documentElement.dataset.theme = settings?.theme || "system";
     speech = next;
+    autoBtn.hidden = !!speech.local_model;
     setLanguage(settings?.ui_language ?? "system");
     label();
   }

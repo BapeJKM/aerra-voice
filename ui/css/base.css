@@ -333,5 +333,8 @@ kbd {
 .picker-pin[aria-disabled="true"] { cursor: default; }
 .picker-pin[aria-disabled="true"]:hover { color: var(--accent); background: none; }
 .picker-sep { height: 1px; margin: 6px 4px; background: var(--border); }
+.picker-group { padding: 8px 10px 4px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.picker-sep + .picker-group, .picker-option + .picker-group { margin-top: 4px; border-top: 1px solid var(--border); padding-top: 10px; }
+.picker-option[aria-disabled="true"] { opacity: .6; cursor: default; }
 .picker-empty { padding: 10px; color: var(--muted); font-size: 13px; }
 @media (prefers-reduced-motion: reduce) { .picker-panel { animation: none; } }

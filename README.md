@@ -2,28 +2,31 @@
 
 <p align="center">
   <a href="https://voice.aerra.io/">Website</a> &nbsp;·&nbsp;
-  <a href="#download-0128">Download</a> &nbsp;·&nbsp;
+  <a href="#download-0129">Download</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
+  <a href="#live-captions">Captions</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28">Release notes</a>
+  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.29">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
 
 On Windows, select a message and press **Left Ctrl + Left Shift + W** to read it in your language. Type your reply, select it and press **Left Ctrl + Left Shift + Q** to replace it with the translation. On either platform, you can also dictate a reply in your language and paste it in another.
 
-Speech recognition runs on your computer and works offline. Translation and read-aloud use your own [OpenRouter key](https://openrouter.ai/settings/keys).
+On Windows, live captions show what a video, a call or your microphone is saying, with a translation if you want one.
 
-## Download 0.1.28
+Speech recognition runs on your computer and works offline. Translation uses your own [OpenRouter key](https://openrouter.ai/settings/keys) or a model you download. Read-aloud needs the key.
+
+## Download 0.1.29
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.28/AerraVoiceSetup-0.1.28.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.28/AerraVoice-0.1.28-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.29/AerraVoiceSetup-0.1.29.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.29/AerraVoice-0.1.29-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.29) list file checksums.
 
 ## Windows shortcuts
 
@@ -54,7 +57,7 @@ Every shortcut has its own **Change** button on the **Hotkeys** page. If a combi
 
 - **Offline recognition.** Download a local speech model once and dictate without an internet connection. If your computer has a graphics card, local models use it. You can also choose a cloud model through OpenRouter.
 - **AI cleanup.** A local or cloud model removes filler words and fixes punctuation. Edit the instructions to control how it treats your words.
-- **Dictionary and snippets.** Add names and terms you use often so they are spelled right. Save a full sign-off as a snippet and say "my signature" to insert it.
+- **Dictionary and snippets.** Add names and terms you use often so they are spelled right. Local models such as GigaAM, Parakeet Ultra and TranscribePsy2 also listen for them. Save a full sign-off as a snippet and say "my signature" to insert it.
 - **History.** Search everything you dictated and translated, filter by action (dictation, translation, voice translation) and copy a text again if it didn't land where you wanted.
 - **Usage.** See words dictated, time saved compared with typing at 40 words per minute, your speaking speed, daily streaks, and how many translations you made with each feature.
 
@@ -67,7 +70,8 @@ Aerra Voice translates with the same service as [Aerra Translator](https://trans
 - **My languages.** Pin the languages you use with the pin next to each name. Pinned languages stay at the top of both lists. When your text is already in the target language, Aerra Voice translates it into the next language on your list.
 - **Tone.** **Normal** stays close to the original. **Chat** sounds like a message a person would send. **Raw** reads like a quick text to a friend and keeps slang.
 - **Form of address.** Choose formal or informal, for example *Sie* or *du* in German and *вы* or *ты* in Russian. **Auto** keeps the original.
-- **Models.** Start with Terra, Sol or Luna, or search any OpenRouter chat model.
+- **Models.** Start with Terra, Sol or Luna, or search any OpenRouter chat model. TranslateGemma works offline after a download; the smallest version is about 2.5 GB.
+- **Glossary.** Save how a word should be translated for each language pair.
 - **Read aloud.** Listen to a translation in the popup or the translate window. Pause, stop, change the speed or the voice, or have every translation read automatically.
 
 | [Translate window](assets/quick.png) | [Hotkeys](assets/hotkeys.png) |
@@ -76,7 +80,17 @@ Aerra Voice translates with the same service as [Aerra Translator](https://trans
 
 [![Translation settings: My languages, target language, model, tone, form of address and read-aloud voice](assets/translate.png)](assets/translate.png)
 
-On Mac, the translate window and the next-language shortcut have default keys, and you can give dictation with translation a key of your own. Translating selected text in other apps is available on Windows.
+On Mac, the translate window and the next-language shortcut have default keys, and you can give dictation with translation a key of your own. Translating selected text in other apps is available on Windows, and so is **Correct keyboard layout**, which fixes a word typed in the wrong layout, for example `ghbdtn` instead of `привет`. It is on by default. Turn it off in Settings or list the apps to skip.
+
+## Live captions
+
+Windows only. Open **Subtitles**, choose what to listen to (one app, all computer audio or a microphone) and start. App and computer audio may not work on Windows 10; the microphone does. Two lines of text stay on top of your other windows.
+
+- **Original, translation or both.** The speech model runs on your computer. Pick the translation model for each session.
+- **Nothing instead of a guess.** Speech models tend to turn music, game sound and laughter into invented phrases. When the speech was not clearly recognized, the captions stay empty. Shouts over loud sound can be missed for the same reason.
+- **Click a word** while the toolbar is visible to see its translation in context and save it to your vocabulary.
+- **Read back.** Scroll through what was said and export it as TXT or SRT. The transcript is discarded when you stop unless you choose to keep it.
+- **Size and place.** Text follows the size of your screen until you set your own size. Drag the captions anywhere, change colors and outline, or hide the toolbar.
 
 ## Also in your browser: Aerra Translator
 
@@ -91,7 +105,9 @@ Working in Chrome or on a computer without Aerra Voice? [**Aerra Translator**](h
 | Local recognition, local cleanup or cleanup off | Nothing |
 | Cloud recognition | Recorded audio and, when supported, terms from your dictionary |
 | Cloud cleanup | The transcript and your cleanup instructions |
-| Translation and read-aloud | The text you translate or play, through translate.aerra.io |
+| Translation with a cloud model and read-aloud | The text you translate or play, through translate.aerra.io |
+| Captions with a local model | Nothing. With a cloud translation model, the recognized text. Audio is sent only if you pick cloud recognition |
+| Translation with a downloaded model | Nothing |
 
 Your key stays in the Windows Credential Manager or the macOS Keychain. Delete saved text under **History**. Turn off **Keep the text in the clipboard** under **Settings > Text output** if you share your computer.
 
@@ -133,7 +149,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Download `AerraVoice-0.1.28-source.zip` for both Windows and macOS from the [0.1.28 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.28).
+Download `AerraVoice-0.1.29-source.zip` for both Windows and macOS from the [0.1.29 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.29).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts and separately downloaded models keep their own licenses.
 

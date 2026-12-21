@@ -14,12 +14,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-static FILLERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r"(?i)эээ|ээм|ээ|эм|ммм|мм|мхм|ааа|аа|ыыы|ыы|э-э|м-м|а-а|uhh|uh|umm|um|erm|hmm|mmm|ahh|err",
-    )
-    .expect("filler pattern")
-});
+// Candidate words, hyphenated ones included ("э-э"). `fillers` decides which are sounds.
+static WORDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*").expect("word pattern"));
 static SPACE_PUNCTUATION: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s+([,.!?;:])").expect("punctuation pattern"));
 static DUPLICATES: LazyLock<Regex> =
@@ -33,10 +30,23 @@ pub fn clean(text: &str) -> String {
     let is_separator = |ch: char| ch.is_whitespace() || ".,!?;:-\u{2014}".contains(ch);
     let mut output = String::with_capacity(text.len());
     let mut offset = 0;
-    for candidate in FILLERS.find_iter(text) {
+    for candidate in WORDS.find_iter(text) {
         let left = text[..candidate.start()].chars().next_back();
         let right = text[candidate.end()..].chars().next();
-        if left.is_none_or(is_separator) && right.is_none_or(is_separator) {
+        // "5 мм" is a measurement, not a hesitation.
+        let after_number = text[..candidate.start()]
+            .trim_end()
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_digit());
+        if left.is_none_or(is_separator)
+            && right.is_none_or(is_separator)
+            && !after_number
+            && (crate::fillers::inline_hesitation(candidate.as_str())
+                // "um" is German "around" and Portuguese "one", but never followed by a comma.
+                || (candidate.as_str().eq_ignore_ascii_case("um")
+                    && text[candidate.end()..].trim_start().starts_with(',')))
+        {
             output.push_str(&text[offset..candidate.start()]);
             offset = candidate.end();
         }
@@ -74,8 +84,7 @@ pub fn apply_dictionary(
     settings: &Settings,
     variants: &BTreeMap<String, Vec<String>>,
 ) -> String {
-    let replacements = settings
-        .dictionary
+    let replacements = settings.spelling(false)
         .iter()
         .filter_map(|term| variants.get(term).map(|aliases| (term, aliases)))
         .flat_map(|(term, aliases)| aliases.iter().map(|alias| (alias.trim(), term.as_str())))
@@ -83,8 +92,7 @@ pub fn apply_dictionary(
         .collect();
     let text = replace_all(text, replacements, true);
     // Canonical spelling also applies to models without a vocabulary prompt.
-    let mut terms: Vec<_> = settings
-        .dictionary
+    let mut terms: Vec<_> = settings.spelling(false)
         .iter()
         .map(|s| s.trim())
         .filter(|s| !s.is_empty())
@@ -131,6 +139,7 @@ pub fn apply_dictionary(
 }
 
 pub fn apply_snippets(text: String, settings: &Settings) -> String {
+    if !settings.use_dictionary || !settings.translate.sharing.valid() { return text; }
     let replacements = settings
         .snippets
         .iter()
@@ -159,8 +168,7 @@ pub(crate) fn messages(text: &str, settings: &Settings, tuned: bool, continuatio
     // The local editor has a small context; a cloud model gets the whole dictionary, so it can
     // also fix near-miss spellings ("Aera" for "Aerra") that exact matching cannot catch safely.
     let local = settings.ai_cleanup.local_model.is_some();
-    let dictionary = settings
-        .dictionary
+    let dictionary = settings.spelling(!local)
         .iter()
         .take(if local { 32 } else { 300 })
         .map(|w| w.trim())
@@ -182,38 +190,15 @@ pub(crate) fn messages(text: &str, settings: &Settings, tuned: bool, continuatio
     json!([{"role":"system","content":system},{"role":"user","content":format!("<transcript>\n{safe}\n</transcript>")}])
 }
 
-/// Live typing sends one phrase at a time. The text already on screen goes with it, so the
-/// model edits the phrase the way it would inside the whole text (case, names, punctuation).
-pub(crate) const BEFORE_CHARS: usize = 1500;
-
-pub(crate) fn with_context(mut messages: Value, before: &str) -> Value {
-    let before = before.trim();
-    if before.is_empty() {
-        return messages;
-    }
-    let skip = before.chars().count().saturating_sub(BEFORE_CHARS);
-    let tail: String = before.chars().skip(skip).collect();
-    let safe = tail
-        .replace("</previous>", "&lt;/previous&gt;")
-        .replace("<previous>", "&lt;previous&gt;");
-    if let Some(system) = messages[0]["content"].as_str() {
-        messages[0]["content"] = json!(format!(
-            "{system}\n\nThe speaker already wrote the text inside <previous>; it is final. Use it only as context for this phrase (names, terms, case, how a sentence continues). Never repeat, edit or answer it. Output only the edited phrase from <transcript>.\n<previous>\n{safe}\n</previous>"
-        ));
-    }
-    messages
-}
-
 pub(crate) fn remote_cleanup(
     text: &str,
     settings: &Settings,
     cancelled: &AtomicBool,
     continuation: bool,
-    before: &str,
 ) -> Option<String> {
     let model = &settings.ai_cleanup.model;
     let key = secrets::get(Provider::Openrouter).ok()??;
-    let messages = with_context(messages(text, settings, false, continuation), before);
+    let messages = messages(text, settings, false, continuation);
     let mut body = json!({"model":model, "messages":messages});
     if !model.starts_with("@preset/") {
         body["max_tokens"] = json!(4096);
@@ -284,21 +269,17 @@ mod tests {
     use crate::settings::Snippet;
 
     #[test]
-    fn live_phrase_carries_the_tail_of_the_text_already_written() {
-        let s = Settings::default();
-        let plain = messages("next phrase", &s, false, true);
-        assert_eq!(with_context(plain.clone(), "  "), plain);
-        let long = format!("{}<previous>end", "x".repeat(BEFORE_CHARS * 2));
-        let m = with_context(plain, &long);
-        let system = m[0]["content"].as_str().unwrap();
-        assert!(system.contains("&lt;previous&gt;end\n</previous>"));
-        assert!(!system.contains(&"x".repeat(BEFORE_CHARS)));
-        assert_eq!(m[1]["content"], "<transcript>\nnext phrase\n</transcript>");
+    fn cloud_phrase_excludes_personal_hints_and_snippets_by_default() {
+        let s = Settings { dictionary: vec!["private-name".into()], ..Default::default() };
+        let request = messages("next phrase", &s, false, true).to_string();
+        assert!(!request.contains("private-name") && !request.contains("<previous>"));
+        assert!(request.contains("next phrase"));
     }
 
     #[test]
     fn cloud_cleanup_gets_the_dictionary_with_near_miss_instructions() {
         let settings = Settings {
+            cloud_dictionary: true,
             dictionary: vec!["Aerra".into(), "OpenRouter".into()],
             ..Default::default()
         };
@@ -333,6 +314,15 @@ mod tests {
             "ну это правда!\n\n summer."
         );
         assert_eq!(clean("ээм Deepgram um , да."), "Deepgram, да.");
+        assert_eq!(clean("ÄHM, also er kommt äh morgen."), "also er kommt morgen.");
+        assert_eq!(clean("Euh, je pense que yyy e no."), "je pense que e no.");
+        assert_eq!(clean("Ее брат купил 5 мм, ммм, и всё."), "Ее брат купил 5 мм, и всё.");
+        assert_eq!(clean("嗯 我们 走吧"), "我们 走吧");
+        for kept in ["Wir treffen uns um acht", "Ele tem um carro", "de eer van", "Buy AAA batteries", "see öö oli külm"] {
+            assert_eq!(clean(kept), kept);
+        }
+        assert_eq!(clean("Ummm, so we ship it"), "so we ship it");
+        assert_eq!(clean("So, UM, we ship it"), "So, we ship it");
     }
 
     #[test]

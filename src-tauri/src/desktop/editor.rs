@@ -248,8 +248,34 @@ impl Server {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         #[cfg(windows)]
-        command.creation_flags(CREATE_NO_WINDOW);
-        if id.starts_with("edit-ow-") {
+        {
+            command.creation_flags(CREATE_NO_WINDOW);
+            // One active slot. Keep its prompt, without retaining separate idle snapshots.
+            command.args(["--poll", "0", "--cache-ram", "0"]);
+            if gpu.is_none() && id == "edit-ow-2" {
+                // Use the mapped weights directly instead of keeping a second CPU layout.
+                command.arg("--no-repack");
+            }
+        }
+        // OpenWhispr mostly copies consecutive tokens. On the Windows CPU runtime,
+        // verify short runs from the current input instead of building a cross-request cache.
+        #[cfg(windows)]
+        let copy_runs = gpu.is_none() && id == "edit-ow-2";
+        #[cfg(not(windows))]
+        let copy_runs = false;
+        if copy_runs {
+            command.args([
+                "--spec-type", "ngram-simple",
+                "--spec-ngram-simple-size-n", "2",
+                "--spec-ngram-simple-size-m", "12",
+                "--spec-draft-n-max", "12",
+            ]);
+            // The measured 16-thread configuration benefits from 12 decode threads.
+            // Keep the runtime default on unmeasured CPU configurations.
+            if thread::available_parallelism().is_ok_and(|n| n.get() == 16) {
+                command.args(["--threads", "12"]);
+            }
+        } else if id.starts_with("edit-ow-") {
             command.args(["--spec-type", "ngram-cache", "--spec-draft-n-max", "32"]);
         }
         let child = command.spawn().map_err(|_| SPAWN)?;
@@ -382,6 +408,12 @@ fn chunks(mut text: &str) -> Vec<&str> {
 pub(super) struct Editor(Option<Server>, Option<&'static str>);
 
 impl Editor {
+    pub fn loaded(&self, id: &str, device: Device) -> bool {
+        self.0.as_ref().is_some_and(|s| {
+            s.id == id && s.device == device && s.used.elapsed() < Duration::from_secs(120)
+        })
+    }
+
     pub fn edit(
         &mut self,
         store: &ModelStore,
@@ -425,10 +457,38 @@ impl Editor {
         id: &str,
         s: &Settings,
         c: &AtomicBool,
-        mut loading: impl FnMut(bool),
+        loading: impl FnMut(bool),
     ) -> Result<()> {
+        self.prepare_device(store, id, s.editor_device, c, loading)
+    }
+
+    pub(super) fn complete(&mut self, prompt: &str, check: impl Fn() -> Result<()>) -> Result<String> {
+        let server = self.0.as_mut().ok_or(FAILED)?;
+        check()?;
+        if !owns_listener(server.child.id(), server.port) {
+            return Err(NO_LISTENER);
+        }
+        let request = server.client.post(format!("{}/completion", server.url))
+            .bearer_auth(&server.token)
+            .json(&json!({"prompt":prompt, "temperature":0, "n_predict":1900,
+                "stop":["<end_of_turn>"], "cache_prompt":true}))
+            .timeout(Duration::from_secs(120));
+        let reply: Value = wait_for_http(async {
+            request.send().await.and_then(reqwest::Response::error_for_status)
+                .map_err(|_| HTTP)?.json().await.map_err(|_| HTTP)
+        }, check)?;
+        server.used = Instant::now();
+        if reply["truncated"] == true || !matches!(reply["stop_type"].as_str(), Some("eos" | "word")) {
+            return Err(UNFINISHED);
+        }
+        reply["content"].as_str().filter(|s| !s.trim().is_empty())
+            .map(str::to_owned).ok_or(EMPTY)
+    }
+
+    pub(super) fn prepare_device(&mut self, store: &ModelStore, id: &str, device: Device,
+        c: &AtomicBool, mut loading: impl FnMut(bool)) -> Result<()> {
         active(c)?;
-        self.reap(Some(id), s.device);
+        self.reap(Some(id), device);
         if self
             .0
             .as_mut()
@@ -437,11 +497,11 @@ impl Editor {
             self.0 = None;
         }
         let server = match self.0.take() {
-            Some(server) if server.id == id && server.device == s.device => server,
+            Some(server) if server.id == id && server.device == device => server,
             old => {
                 drop(old);
                 loading(true);
-                let result = Server::start(store, id, s.device, c);
+                let result = Server::start(store, id, device, c);
                 loading(false);
                 result?
             }
@@ -449,12 +509,15 @@ impl Editor {
         self.0 = Some(server);
         Ok(())
     }
+    /// Mark a loaded server as in use so idle reaping keeps it for a running session.
+    pub(super) fn keep(&mut self, id: &str, device: Device) {
+        if let Some(server) = self.0.as_mut().filter(|s| s.id == id && s.device == device) {
+            server.used = Instant::now();
+        }
+    }
+
     pub fn reap(&mut self, selected: Option<&str>, device: Device) {
-        if self.0.as_ref().is_some_and(|s| {
-            s.device != device
-                || Some(s.id.as_str()) != selected
-                || s.used.elapsed() >= Duration::from_secs(120)
-        }) {
+        if !selected.is_some_and(|id| self.loaded(id, device)) {
             self.0 = None;
         }
     }
@@ -494,6 +557,25 @@ fn verify_editors() {
             .unwrap();
         println!("{id}: {text}");
         assert!(!text.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "requires installed OpenWhispr 2B and AERRA_TEST_EDITOR"]
+fn prompt_actions_local_fixture() {
+    let store = ModelStore::new(test_models());
+    let mut editor = Editor::default();
+    let mut s = Settings::default();
+    s.ai_cleanup.enabled = true;
+    s.ai_cleanup.local_model = Some("edit-ow-2".into());
+    for prompt in s.translate.prompts.clone() {
+        s.ai_cleanup.prompt = Some(prompt.instruction.clone());
+        let text = editor.edit(&store, "edit-ow-2", "Um, please write a report for Friday. It should cover the sales numbers and include three examples.", &s,
+            &AtomicBool::new(false), false, |_| {}).unwrap();
+        let text = prompt.format_result(text);
+        if prompt.name == "Prompt" { assert!(text.starts_with(['#','-','*'])); }
+        assert!(text.to_lowercase().contains("friday"));
+        eprintln!("{} heading={} lines={}", prompt.name, text.contains('#'),text.lines().count());
     }
 }
 
@@ -566,7 +648,7 @@ fn mac_editor_fixture() {
     rx.recv_timeout(Duration::from_secs(240)).unwrap().unwrap();
     let mut editor = Editor::default();
     let mut s = Settings::default();
-    s.device = Device::Cpu;
+    s.editor_device = Device::Cpu;
     s.ai_cleanup.enabled = true;
     s.ai_cleanup.local_model = Some(id.into());
     let clean = editor

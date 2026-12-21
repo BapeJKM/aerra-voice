@@ -40,12 +40,10 @@ fn apple_speech_fixture() {
         .unwrap()
         .unwrap();
     let engines = EngineBank::new(dir);
-    let mut s = Settings {
-        local_model: "tiny".into(),
-        language: "en".into(),
-        device: Device::Cpu,
-        ..Default::default()
-    };
+    // A private field rules out struct update syntax outside the crate.
+    let mut s = Settings::default();
+    s.language = "en".into();
+    s.device = Device::Cpu;
     for model in ["tiny", "ribbon-1"] {
         s.local_model = model.into();
         let result = engines.finalize(&audio, &s).unwrap();

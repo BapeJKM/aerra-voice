@@ -24,6 +24,7 @@ setting_enum!(Theme {
     Dark
 });
 setting_enum!(Device { Auto, Gpu, Cpu });
+fn automatic_device() -> Device { Device::Auto }
 setting_enum!(GainMode { Auto, Manual });
 setting_enum!(HotkeyMode { Ptt, Toggle });
 pub const DEFAULT_EDITOR: &str = "~openai/gpt-luna-latest";
@@ -90,12 +91,19 @@ impl Provider {
 pub struct Settings {
     #[serde(default)]
     pub setup_complete: bool,
+    /// Internal worker hint, never a user preference.
+    #[serde(skip)]
+    pub caption_session: bool,
+    #[serde(skip)]
+    pub translate_audio: bool,
     pub engine: Engine,
     pub ui_language: UiLanguage,
     pub theme: Theme,
     pub language: String,
     pub local_model: String,
     pub device: Device,
+    #[serde(default = "automatic_device")]
+    pub editor_device: Device,
     pub cloud_model: String,
     pub microphone: Option<String>,
     pub preroll_ms: u32,
@@ -109,17 +117,27 @@ pub struct Settings {
     pub duck_audio: DuckAudio,
     pub autostart: bool,
     pub pill_mode: PillMode,
+    #[serde(default = "default_true")]
+    pub save_history: bool,
+    #[serde(skip)]
+    pub(crate) history_epoch: u64,
+    #[serde(default = "default_true")]
+    pub use_dictionary: bool,
+    #[serde(default)]
+    pub cloud_dictionary: bool,
     pub dictionary: Vec<String>,
     pub snippets: Vec<Snippet>,
     #[serde(default)]
     pub translate: Translate,
+    #[serde(default)]
+    pub translation_retention: crate::history::Retention,
     /// Minutes without dictation before the local model leaves memory; 0 = keep it loaded.
     #[serde(default = "default_model_idle_minutes")]
     pub model_idle_minutes: u32,
 }
 
-/// The local model's idle times the settings offer (0 = never unload).
-pub const MODEL_IDLE_CHOICES: [u32; 4] = [30, 120, 480, 0];
+/// How long the settings offer to keep the local model ready (0 = always).
+pub const MODEL_IDLE_CHOICES: [u32; 5] = [5, 30, 120, 480, 0];
 
 fn default_model_idle_minutes() -> u32 {
     30
@@ -188,10 +206,71 @@ fn without_conflicting_quick_keys(defaults: &Settings, saved: &mut Value) {
 /// No real cap on favorites (any language list fits); the bound only stops a corrupt file.
 pub const MAX_FAVORITES: usize = 100;
 
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prompt {
+    pub name: String,
+    pub instruction: String,
+    pub keys: Option<Vec<String>>,
+}
+
+impl Prompt {
+    /// Dictation-tuned local models sometimes return a single paragraph even
+    /// when asked for Markdown. Only format the unchanged starter instruction.
+    pub fn format_result(&self, edited: String) -> String {
+        if edited.trim().is_empty() || self.instruction != starter_prompts()[0].instruction ||
+            edited.lines().any(|l| l.trim_start().starts_with(['#', '-', '*', '`'])) {
+            return edited;
+        }
+        let mut lines = Vec::new();
+        let mut rest = edited.trim();
+        while !rest.is_empty() {
+            let end = rest.char_indices().find(|&(i,c)| matches!(c, '.' | '?' | '!' | '\n') &&
+                (c == '\n' || rest[i+1..].starts_with(char::is_whitespace))).map_or(rest.len(), |(i,_)| i+1);
+            let line = rest[..end].trim();
+            if !line.is_empty() { lines.push(format!("- {line}")); }
+            rest = rest[end..].trim_start();
+        }
+        lines.join("\n")
+    }
+}
+
+fn starter_prompts() -> Vec<Prompt> {
+    [
+        ("Prompt", "Write a ready-to-use Markdown prompt in the original language. Start with a ## Task heading translated to that language. Put the task on the next line. Split distinct tasks into paragraphs. Use short headings for context, constraints and requested output only when supported by the input. If the speaker gave examples, present the supplied inputs and outputs as paired examples. If the speaker described a procedure, keep its ordered steps. Remove filler and repetition. Never invent details, examples, roles or requirements. Preserve facts, names, numbers, uncertainty and the original language. Do not solve the task. Return only the revised prompt."),
+        ("Clean", "Remove filler, false starts, repetition and speech errors. Keep the final intended meaning, facts, names, numbers, uncertainty, tone and original language. Write plainly in natural sentences and short paragraphs. Do not add information, commentary or headings. Do not answer the input. Return only the cleaned text."),
+    ].into_iter().map(|(name, instruction)| Prompt { name: name.into(), instruction: instruction.into(), keys: None }).collect()
+}
+
+// Shared by the request snapshots issued under one privacy policy. Revocation is
+// permanent for old jobs, even if the user later enables sharing again.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SharingLease(std::sync::Arc<std::sync::atomic::AtomicBool>);
+impl SharingLease {
+    pub fn valid(&self) -> bool { !self.0.load(std::sync::atomic::Ordering::Acquire) }
+    fn revoke(&self) { self.0.store(true, std::sync::atomic::Ordering::Release); }
+}
+impl PartialEq for SharingLease {
+    // A runtime lease is not a user preference. Revocation must not rebind hotkeys.
+    fn eq(&self, _: &Self) -> bool { true }
+}
+
 /// Translate mode (docs/superpowers/specs/2026-12-13-translate-mode-design.md).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Translate {
+    #[serde(default)]
+    pub local_model: Option<String>,
+    #[serde(default)]
+    pub offline_model: Option<String>,
+    #[serde(default = "automatic_device")]
+    pub offline_device: Device,
+    #[serde(default = "starter_prompts")]
+    pub prompts: Vec<Prompt>,
+    #[serde(default = "default_true")]
+    pub layout_fix: bool,
+    #[serde(default)]
+    pub layout_exclusions: Vec<String>,
     pub favorites: Vec<String>,
     pub target: String,
     pub style: TranslateStyle,
@@ -217,7 +296,78 @@ pub struct Translate {
     /// Speech recognition for the Translate window's microphone. None follows `engine`.
     #[serde(default)]
     pub quick_engine: Option<Engine>,
+    /// Reasoning mode picked per custom OpenRouter translation model; "default" or no entry keeps the
+    /// model's own setting. Kept per model, so another model never gets a level it rejects.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasoning: BTreeMap<String, String>,
+    /// The Translate window translates while the user types (a finished sentence at once, else after
+    /// `live_delay_ms` of quiet). Off: Enter only.
+    #[serde(default)]
+    pub live: bool,
+    #[serde(default = "default_live_delay_ms")]
+    pub live_delay_ms: u32,
+    /// The Translate window shows English IPA for the English side (one request per translation).
+    #[serde(default = "default_true")]
+    pub ipa: bool,
+    #[serde(skip)]
+    pub(crate) sharing: SharingLease,
+    #[serde(default)]
+    pub cloud_glossary: bool,
+    #[serde(default = "default_true")]
+    pub cache_parts: bool,
+    #[serde(default)]
+    pub glossary: Vec<GlossaryEntry>,
 }
+
+/// One preferred translation: `term` in `source` (None = any language) becomes `preferred` in `target`.
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GlossaryEntry {
+    pub source: Option<String>,
+    pub target: String,
+    pub term: String,
+    pub preferred: String,
+}
+
+/// Entries one direction may hold; translate.aerra.io takes at most this many per request.
+pub const GLOSSARY_PER_DIRECTION: usize = 100;
+/// UTF-16 units on each side of an entry, the server's limit (JavaScript string length).
+pub const GLOSSARY_TEXT_CHARS: usize = 100;
+
+fn glossary_valid(entries: &[GlossaryEntry]) -> bool {
+    let language = |l: &str| !l.trim().is_empty() && l.chars().count() <= 64;
+    let text = |t: &str| {
+        let n = t.encode_utf16().count();
+        t == t.trim() && (1..=GLOSSARY_TEXT_CHARS).contains(&n) && !t.contains(['\r', '\n'])
+    };
+    let mut terms = HashSet::new();
+    let mut counts: BTreeMap<(Option<&str>, &str), usize> = BTreeMap::new();
+    entries.iter().all(|e| {
+        let direction = (e.source.as_deref(), e.target.as_str());
+        let count = counts.entry(direction).or_default();
+        *count += 1;
+        e.source.as_deref().is_none_or(|s| language(s) && s != e.target)
+            && language(&e.target)
+            && text(&e.term)
+            && text(&e.preferred)
+            && *count <= GLOSSARY_PER_DIRECTION
+            && terms.insert((direction, e.term.to_lowercase()))
+    })
+}
+
+/// The web translator's live delay: 0.2 to 4 s in 0.1 s steps, 0.8 s at first.
+pub const LIVE_DELAY_MS: std::ops::RangeInclusive<u32> = 200..=4000;
+
+fn default_live_delay_ms() -> u32 {
+    800
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The reasoning levels OpenRouter can name for a model, lowest first.
+pub const REASONING_LEVELS: [&str; 5] = ["none", "minimal", "low", "medium", "high"];
 
 /// Windows translation shortcuts share Left Ctrl + Left Shift; macOS keeps Control + Option.
 fn translate_keys(windows: &[&str], other: &[&str]) -> Option<Vec<String>> {
@@ -241,6 +391,12 @@ impl Default for Translate {
         Self {
             favorites: vec!["English (US)".into(), "Russian".into()],
             target: "English (US)".into(),
+            local_model: None,
+            offline_model: None,
+            offline_device: Device::Auto,
+            prompts: starter_prompts(),
+            layout_fix: true,
+            layout_exclusions: Vec::new(),
             style: TranslateStyle::Chat,
             formality: Formality::Auto,
             // macOS dictates with Right Option already; the user picks another key there.
@@ -259,6 +415,14 @@ impl Default for Translate {
             speech_format: SpeechFormat::Mp3,
             default_voice: None,
             quick_engine: None,
+            reasoning: BTreeMap::new(),
+            live: false,
+            live_delay_ms: default_live_delay_ms(),
+            ipa: true,
+            sharing: SharingLease::default(),
+            cloud_glossary: false,
+            cache_parts: true,
+            glossary: Vec::new(),
         }
     }
 }
@@ -280,6 +444,7 @@ impl Translate {
                 self.quick_keys.as_deref(),
             ])
             .flatten()
+            .chain(self.prompts.iter().filter_map(|p| p.keys.as_deref()))
             .collect();
         let combo_ok = |keys: &[String]| {
             (1..=3).contains(&keys.len())
@@ -295,8 +460,26 @@ impl Translate {
             .as_deref()
             .is_none_or(crate::translate::valid_model)
             && self.speech_model.as_deref().is_none_or(translator_id)
-            && self.speech_voice.as_deref().is_none_or(|id| self.speech_model.is_some() && speech_voice_id(id));
-        favorites_ok && combos.iter().all(|c| combo_ok(c)) && disjoint && model_ok
+            && self.speech_voice.as_deref().is_none_or(|id| self.speech_model.is_some() && speech_voice_id(id))
+            && self.reasoning.len() <= 64
+            && self.reasoning.iter().all(|(id, level)| {
+                translator_id(id) && (level == "default" || REASONING_LEVELS.contains(&level.as_str()))
+            });
+        let live_ok = LIVE_DELAY_MS.contains(&self.live_delay_ms) && self.live_delay_ms % 100 == 0;
+        favorites_ok
+            && self.prompts.len() <= 32
+            && self.prompts.iter().all(|p| !p.name.trim().is_empty() && p.name.chars().count() <= 60
+                && !p.instruction.trim().is_empty() && p.instruction.chars().count() <= 3000
+                && !p.instruction.contains('\0') && !p.name.contains('\0'))
+            && self.layout_exclusions.len() <= 100
+            && self.layout_exclusions.iter().all(|n| !n.trim().is_empty() && n.len() <= 260)
+            && self.local_model.as_deref().is_none_or(crate::models::translator)
+            && matches!(self.offline_model.as_deref(), None | Some("tiny" | "base" | "small" | "medium" | "large-v3"))
+            && combos.iter().all(|c| combo_ok(c))
+            && disjoint
+            && model_ok
+            && live_ok
+            && glossary_valid(&self.glossary)
     }
 }
 
@@ -355,12 +538,15 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             setup_complete: false,
+            caption_session: false,
+            translate_audio: false,
             engine: Engine::Local,
             ui_language: UiLanguage::System,
             theme: Theme::System,
             language: "auto".into(),
             local_model: "large-v3-turbo".into(),
             device: Device::Auto,
+            editor_device: Device::Auto,
             cloud_model: "openai/whisper-large-v3-turbo".into(),
             microphone: None,
             preroll_ms: 300,
@@ -394,10 +580,15 @@ impl Default for Settings {
             autostart: false,
             pill_mode: PillMode::OnDemand,
             model_idle_minutes: default_model_idle_minutes(),
+            save_history: true,
+            history_epoch: 0,
+            use_dictionary: true,
+            cloud_dictionary: false,
             dictionary: ["Aerra", "Tauri", "New York", "OpenRouter"]
                 .map(str::to_owned)
                 .into(),
             translate: Translate::default(),
+            translation_retention: Default::default(),
             snippets: vec![
                 Snippet {
                     trigger: "мой имейл".into(),
@@ -413,6 +604,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn prepare_translation_input(&mut self) {
+        self.snippets.clear();
+        if !self.cloud_dictionary { self.use_dictionary = false; }
+    }
+
+    pub fn can_save_to(&self, current: &Self) -> bool {
+        self.save_history && current.save_history && self.history_epoch == current.history_epoch
+    }
+
+    pub fn spelling(&self, cloud: bool) -> &[String] {
+        if self.use_dictionary && self.translate.sharing.valid() && (!cloud || self.cloud_dictionary) { &self.dictionary } else { &[] }
+    }
+
     fn apply(&self, patch: Value) -> Option<Self> {
         let mut merged = serde_json::to_value(self).ok()?;
         // A provider voice and audio format belong to one model only.
@@ -423,7 +627,8 @@ impl Settings {
             }
         }
         merge(&mut merged, patch);
-        let candidate: Self = serde_json::from_value(merged).ok()?;
+        let mut candidate: Self = serde_json::from_value(merged).ok()?;
+        candidate.history_epoch = self.history_epoch.wrapping_add(u64::from(self.save_history != candidate.save_history));
         candidate.is_valid().then_some(candidate)
     }
 
@@ -555,6 +760,9 @@ impl SettingsStore {
             Ok(data) => {
                 let mut raw = serde_json::from_slice::<Value>(&data).ok();
                 if let Some(v) = raw.as_mut() {
+                    if let Some(old) = v.get("device").cloned().filter(|_| v.get("editor_device").is_none()) {
+                        v["editor_device"] = old;
+                    }
                     without_conflicting_quick_keys(&settings, v);
                     preserve_dictation(&settings, v);
                 }
@@ -631,6 +839,10 @@ impl SettingsStore {
         &self.settings
     }
 
+    pub fn invalidate_pending_history(&mut self) {
+        self.settings.history_epoch = self.settings.history_epoch.wrapping_add(1);
+    }
+
     pub fn dictionary_variants(&self) -> &BTreeMap<String, Vec<String>> {
         &self.variants
     }
@@ -647,8 +859,18 @@ impl SettingsStore {
         self.settings.apply(patch).ok_or("invalid_setting")
     }
 
-    pub fn commit(&mut self, next: Settings) -> Result<Settings, &'static str> {
+    pub fn commit(&mut self, mut next: Settings) -> Result<Settings, &'static str> {
         write_json(&self.path, &next).map_err(|_| "settings_io")?;
+        let old = &self.settings;
+        if old.use_dictionary != next.use_dictionary || old.cloud_dictionary != next.cloud_dictionary
+            || old.dictionary != next.dictionary || old.snippets != next.snippets
+            || old.translate.cloud_glossary != next.translate.cloud_glossary
+            || old.translate.glossary != next.translate.glossary {
+            old.translate.sharing.revoke();
+            next.translate.sharing = SharingLease::default();
+        } else {
+            next.translate.sharing = old.translate.sharing.clone();
+        }
         self.settings = next.clone();
         Ok(next)
     }
@@ -809,6 +1031,39 @@ fn editor_preferences_survive_old_settings_and_reset() {
 
 #[cfg_attr(not(windows), ignore = "uses the Windows default translation keys")]
 #[test]
+fn prompt_bindings_are_optional_and_share_the_conflict_check() {
+    let mut s = Settings::default();
+    assert!(s.translate.prompts.iter().all(|p| p.keys.is_none()));
+    assert!(s.translate.layout_fix && s.translate.offline_model.is_none());
+    for id in ["translategemma-4b","translategemma-12b","translategemma-27b"] {
+        let next = s.apply(serde_json::json!({"translate":{"local_model":id}})).unwrap();
+        assert_eq!(next.translate.local_model.as_deref(), Some(id));
+        let cleared = next.apply(serde_json::json!({"translate":{"local_model":null}})).unwrap();
+        assert_eq!(cleared.translate.local_model,None);
+    }
+    assert!(s.apply(serde_json::json!({"translate":{"local_model":"medium"}})).is_none());
+    s.translate.offline_model = Some("large-v3-turbo".into());
+    assert!(!s.is_valid());
+    s.translate.offline_model = Some("small".into());
+    assert!(s.is_valid());
+    s.translate.prompts[0].keys = Some(s.hotkey.keys.clone());
+    assert!(!s.is_valid());
+    s.translate.prompts[0].keys = Some(vec!["ctrl_l".into(),"shift_l".into(),"p".into()]);
+    assert!(s.is_valid());
+    s.translate.prompts[1].keys = s.translate.prompts[0].keys.clone();
+    assert!(!s.is_valid());
+}
+
+#[test]
+fn layout_correction_respects_an_explicit_opt_out() {
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old["translate"].as_object_mut().unwrap().remove("layout_fix");
+    assert!(serde_json::from_value::<Settings>(old.clone()).unwrap().translate.layout_fix);
+    old["translate"]["layout_fix"] = false.into();
+    assert!(!serde_json::from_value::<Settings>(old).unwrap().translate.layout_fix);
+}
+
+#[test]
 fn old_settings_file_gets_translate_defaults() {
     let mut old = serde_json::to_value(Settings::default()).unwrap();
     old.as_object_mut().unwrap().remove("translate");
@@ -817,7 +1072,10 @@ fn old_settings_file_gets_translate_defaults() {
     assert_eq!(s.translate.target, "English (US)");
     assert_eq!(s.translate.style, TranslateStyle::Chat);
     assert_eq!(s.translate.formality, Formality::Auto);
+    // The Mac has no default keys for selected text.
+    #[cfg(windows)]
     assert_eq!(s.translate.text_keys.as_deref(), Some(&["ctrl_l".to_owned(), "shift_l".into(), "q".into()][..]));
+    #[cfg(windows)]
     assert_eq!(s.translate.show_keys.as_deref(), Some(&["ctrl_l".to_owned(), "shift_l".into(), "w".into()][..]));
     assert!(s.is_valid());
 }
@@ -866,11 +1124,33 @@ fn quick_keys_default_and_conflicts() {
 }
 
 #[test]
+fn glossary_keeps_the_server_limits_and_one_term_per_direction() {
+    let s = Settings::default();
+    let e = |source: Option<&str>, term: &str| serde_json::json!({"source": source, "target": "Russian", "term": term, "preferred": "x"});
+    let set = |list: Vec<Value>| s.apply(serde_json::json!({"translate": {"glossary": list}}));
+    assert!(set(vec![e(Some("German"), "Gift"), e(Some("English (US)"), "Gift"), e(None, "Gift")]).is_some());
+    assert!(set(vec![e(Some("German"), "Gift"), e(Some("German"), "gift")]).is_none());
+    assert!(set(vec![e(Some("Russian"), "Gift")]).is_none());
+    assert!(set(vec![e(None, " Gift")]).is_none());
+    assert!(set(vec![e(None, "a\nb")]).is_none());
+    assert!(set(vec![e(None, &"я".repeat(100))]).is_some());
+    assert!(set(vec![e(None, &"я".repeat(101))]).is_none());
+    // The server counts JavaScript string length: an emoji is two units.
+    assert!(set(vec![e(None, &"😀".repeat(50))]).is_some());
+    assert!(set(vec![e(None, &"😀".repeat(51))]).is_none());
+    assert!(set((0..100).map(|i| e(None, &format!("t{i}"))).collect()).is_some());
+    assert!(set((0..101).map(|i| e(None, &format!("t{i}"))).collect()).is_none());
+    assert!(set(vec![serde_json::json!({"source": null, "target": "", "term": "a", "preferred": "b"})]).is_none());
+}
+
+#[test]
 fn model_idle_minutes_takes_the_offered_choices_only() {
     let s = Settings::default();
     assert_eq!(s.model_idle_minutes, 30);
     assert!(s.apply(serde_json::json!({"model_idle_minutes": 0})).is_some_and(|s| s.model_idle_timeout() == std::time::Duration::MAX));
     assert!(s.apply(serde_json::json!({"model_idle_minutes": 120})).is_some());
+    assert!(s.apply(serde_json::json!({"model_idle_minutes": 5}))
+        .is_some_and(|s| s.model_idle_timeout() == std::time::Duration::from_secs(300)));
     assert!(s.apply(serde_json::json!({"model_idle_minutes": 7})).is_none());
 }
 
@@ -941,4 +1221,77 @@ fn translation_and_speech_models_follow_the_web_contract() {
         legacy["translate"].as_object_mut().unwrap().remove(key);
     }
     assert_eq!(serde_json::from_value::<Settings>(legacy).unwrap().translate, s.translate);
+}
+
+#[test]
+fn old_device_preference_survives_independent_speech_changes() {
+    for old in ["cpu", "gpu", "auto"] {
+        let dir = tempfile::tempdir().unwrap();
+        write_json(&dir.path().join("settings.json"), &serde_json::json!({"device":old})).unwrap();
+        let open = || SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+        let mut store = open();
+        let device = store.get().device;
+        assert_eq!(serde_json::to_value(device).unwrap(), old);
+        store.update(serde_json::json!({"device":"gpu"})).unwrap();
+        let again = open();
+        assert_eq!(again.get().editor_device, device);
+        assert_eq!(again.get().device, Device::Gpu);
+    }
+}
+
+#[test]
+fn privacy_upgrade_preserves_words_and_expiry_without_cloud_consent() {
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    for field in ["save_history", "use_dictionary", "cloud_dictionary"] {
+        old.as_object_mut().unwrap().remove(field);
+    }
+    for field in ["cloud_glossary", "cache_parts"] {
+        old["translate"].as_object_mut().unwrap().remove(field);
+    }
+    old["translation_retention"] = serde_json::json!("week");
+    old["dictionary"] = serde_json::json!(["private"]);
+    let s: Settings = serde_json::from_value(old).unwrap();
+    assert!(s.save_history && s.use_dictionary && s.translate.cache_parts);
+    assert!(!s.cloud_dictionary && !s.translate.cloud_glossary && s.spelling(true).is_empty());
+    assert_eq!(s.spelling(false), ["private"]);
+    let disabled = s.apply(serde_json::json!({"use_dictionary":false,"save_history":false,"cloud_dictionary":true})).unwrap();
+    assert!(disabled.spelling(true).is_empty() && disabled.spelling(false).is_empty());
+    assert_eq!(disabled.dictionary, ["private"]);
+    let resumed = disabled.apply(serde_json::json!({"save_history":true})).unwrap();
+    assert!(!s.can_save_to(&disabled) && !disabled.can_save_to(&resumed));
+    assert!(!s.can_save_to(&resumed) && resumed.can_save_to(&resumed));
+    assert_eq!(serde_json::to_value(disabled.translation_retention).unwrap(), "week");
+    assert!(s.apply(serde_json::json!({"save_history":"false"})).is_none());
+}
+
+#[test]
+fn cloud_opt_out_revokes_old_requests_and_quick_never_expands_snippets() {
+    use serde_json::json;
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    let mut quick = store.get().clone();
+    quick.prepare_translation_input();
+    assert!(quick.spelling(false).is_empty() && quick.snippets.is_empty());
+    let mut old = store.update(json!({"cloud_dictionary":true,"translate":{"cloud_glossary":true},
+        "dictionary":["private"]})).unwrap();
+    old.prepare_translation_input();
+    assert_eq!(old.spelling(true), ["private"]);
+    assert!(old.snippets.is_empty());
+    store.update(json!({"sounds":false})).unwrap();
+    assert!(old.translate.sharing.valid());
+    store.update(json!({"cloud_dictionary":false,"translate":{"cloud_glossary":false}})).unwrap();
+    store.update(json!({"cloud_dictionary":true,"translate":{"cloud_glossary":true}})).unwrap();
+    assert!(old.spelling(true).is_empty() && !old.translate.sharing.valid());
+    assert_eq!(store.get().spelling(true), ["private"]);
+}
+
+#[test]
+fn clearing_history_excludes_pending_results_but_allows_new_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    let pending = store.get().clone();
+    store.invalidate_pending_history();
+    store.update(serde_json::json!({"sounds":false})).unwrap();
+    assert!(!pending.can_save_to(store.get()));
+    assert!(store.get().can_save_to(store.get()));
 }

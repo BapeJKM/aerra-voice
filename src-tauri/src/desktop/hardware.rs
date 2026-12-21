@@ -9,12 +9,29 @@ use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORY
 #[derive(Clone, Serialize)]
 pub(super) struct Hardware {
     pub gpu: Option<String>,
+    // A display adapter name alone does not mean Whisper can use it.
+    whisper_gpu: bool,
     vram_mb: usize,
     ram_mb: u64,
     threads: usize,
     editor: &'static str,
     recognition: &'static str,
 }
+
+/// Free physical memory in megabytes when so little is left that Windows is swapping.
+#[cfg(windows)]
+pub(super) fn low_memory() -> Option<u64> {
+    let mut mem = MEMORYSTATUSEX {
+        dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    let read = unsafe { GlobalMemoryStatusEx(&mut mem) } != 0;
+    let free = mem.ullAvailPhys >> 20;
+    (read && (mem.dwMemoryLoad >= 93 || free < 1024)).then_some(free)
+}
+
+#[cfg(not(windows))]
+pub(super) fn low_memory() -> Option<u64> { None }
 
 fn recommend(ram: u64, vram: usize, threads: usize) -> (&'static str, &'static str) {
     let speech = if ram >= 6144 && threads >= 4 {
@@ -45,6 +62,7 @@ impl Hardware {
         let threads = std::thread::available_parallelism().map_or(1, usize::from);
         let (recognition, editor) = recommend(ram_mb, 0, threads);
         Self {
+            whisper_gpu: accelerator.is_some(),
             gpu: accelerator,
             vram_mb: 0,
             ram_mb,
@@ -97,6 +115,7 @@ impl Hardware {
         let (recognition, editor) = recommend(ram_mb, vram_mb, threads);
         Self {
             gpu,
+            whisper_gpu: accelerator.is_some(),
             vram_mb,
             ram_mb,
             threads,
@@ -105,6 +124,13 @@ impl Hardware {
         }
     }
 }
+#[cfg(windows)]
+#[test]
+fn display_adapter_does_not_override_whisper_probe() {
+    assert!(!Hardware::detect(None).whisper_gpu);
+    assert!(Hardware::detect(Some("accelerator".into())).whisper_gpu);
+}
+
 #[test]
 fn recommendations_follow_memory_budget() {
     assert_eq!(recommend(4096, 0, 2), ("base", "edit-ow-08"));

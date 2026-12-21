@@ -143,9 +143,7 @@ impl Estimates {
             Engine::Local => {
                 let default_rate = if gpu != GpuBackend::Cpu {
                     0.08
-                } else if settings.local_model.starts_with("parakeet-")
-                    || matches!(settings.local_model.as_str(), "ribbon-1" | "nemotron-35")
-                {
+                } else if crate::engines::automatic_language(&settings.local_model) {
                     0.06
                 } else {
                     0.6

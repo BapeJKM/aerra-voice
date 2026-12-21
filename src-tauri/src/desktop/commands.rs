@@ -19,7 +19,7 @@ use tauri::{AppHandle, State};
 
 type AppCore<'a> = State<'a, Arc<Core>>;
 
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> IpcResult<T> + Send + 'static,
 ) -> IpcResult<T> {
     tauri::async_runtime::spawn_blocking(work)
@@ -34,7 +34,7 @@ pub fn get_cleanup_prompts() -> Value {
 
 #[tauri::command]
 pub async fn get_settings(core: AppCore<'_>, window: tauri::WebviewWindow) -> IpcResult<Settings> {
-    let pill = window.label() == "pill";
+    let pill = window.label() != "main";
     let core = Arc::clone(core.inner());
     blocking(move || {
         let settings = core.settings();
@@ -57,9 +57,14 @@ pub async fn get_settings(core: AppCore<'_>, window: tauri::WebviewWindow) -> Ip
 }
 
 #[tauri::command]
-pub async fn update_settings(core: AppCore<'_>, patch: Value) -> IpcResult<Settings> {
+pub async fn update_settings(core: AppCore<'_>, window: tauri::WebviewWindow, patch: Value) -> IpcResult<Settings> {
     let core = Arc::clone(core.inner());
-    blocking(move || core.update(patch)).await
+    let main = window.label() == "main";
+    if !main && ["/translate/prompts", "/translate/cloud_glossary", "/translate/cache_parts",
+        "/save_history", "/use_dictionary", "/cloud_dictionary"].iter().any(|key| patch.pointer(key).is_some()) {
+        return Err("invalid_setting".into());
+    }
+    blocking(move || core.update(patch).map(|s| if main { s } else { Core::pill_settings(s) })).await
 }
 
 #[tauri::command]
@@ -86,9 +91,15 @@ pub async fn stop_mic_test(core: AppCore<'_>) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn list_models(core: AppCore<'_>) -> IpcResult<Vec<ModelInfo>> {
+pub async fn list_models(core: AppCore<'_>, editing: Option<bool>, preview: Option<bool>, translating: Option<bool>) -> IpcResult<Vec<ModelInfo>> {
     let core = Arc::clone(core.inner());
-    blocking(move || Ok(core.models.list())).await
+    blocking(move || Ok(if translating.unwrap_or(false) {
+        core.models.filtered_catalog(None, preview.unwrap_or(false), true)
+    } else if preview.unwrap_or(false) {
+        core.models.catalog(editing, true)
+    } else {
+        core.models.list(editing)
+    })).await
 }
 
 #[tauri::command]
@@ -242,16 +253,53 @@ pub fn cancel_capture(core: AppCore<'_>, ticket: u64) -> IpcResult<()> {
 }
 
 #[tauri::command]
-pub async fn get_history(core: AppCore<'_>, limit: Option<usize>) -> IpcResult<Vec<Item>> {
+pub async fn reopen_translation(app: AppHandle, core: AppCore<'_>, id: String) -> IpcResult<()> {
     let core = Arc::clone(core.inner());
-    blocking(move || Ok(lock(&core.history).recent(limit.unwrap_or(500)))).await
+    blocking(move || {
+        let mut history = lock(&core.history);
+        history.refresh().map_err(|_| "history_io")?;
+        let item = history.translation(&id).ok_or("history_io")?;
+        drop(history);
+        shell::open_saved(&app, Some(item));
+        Ok(())
+    }).await
+}
+
+#[cfg(windows)]
+#[tauri::command]
+pub async fn corrections(window: tauri::WebviewWindow, core: AppCore<'_>,
+    action: super::corrections::Action) -> IpcResult<super::corrections::State> {
+    if window.label() != "main" { return Err("correction_unavailable".into()); }
+    let core = Arc::clone(core.inner());
+    blocking(move || core.change_corrections(action)).await
+}
+
+#[tauri::command]
+pub async fn get_history(window: tauri::WebviewWindow, core: AppCore<'_>, limit: Option<usize>, offset: Option<usize>) -> IpcResult<Vec<Item>> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        let mut history = lock(&core.history);
+        history.refresh().map_err(|_| "history_io")?;
+        let (start, count) = (offset.unwrap_or(0), limit.unwrap_or(500));
+        Ok(match window.label() {
+            "quick" => history.translations().skip(start).take(count).cloned().collect(),
+            "main" => history.page(start, count),
+            _ => return Err("invalid_setting".into()),
+        })
+    }).await
 }
 
 #[tauri::command]
 pub async fn delete_history_item(core: AppCore<'_>, id: String) -> IpcResult<()> {
     let core = Arc::clone(core.inner());
     blocking(move || {
-        lock(&core.history).delete(&id).map_err(|_| "history_io")?;
+        let mut history = lock(&core.history);
+        history.delete(&id).map_err(|_| "history_io")?;
+        #[cfg(windows)]
+        lock(&core.recent).forget(&id);
+        drop(history);
+        crate::translate::clear_parts();
+        core.invalidate_quick_history();
         core.refresh_tray();
         Ok(())
     })
@@ -259,14 +307,15 @@ pub async fn delete_history_item(core: AppCore<'_>, id: String) -> IpcResult<()>
 }
 
 #[tauri::command]
+pub fn translation_cache_size() -> usize { crate::translate::part_count() }
+
+#[tauri::command]
+pub fn clear_translation_cache() { crate::translate::clear_parts(); }
+
+#[tauri::command]
 pub async fn clear_history(core: AppCore<'_>) -> IpcResult<()> {
     let core = Arc::clone(core.inner());
-    blocking(move || {
-        lock(&core.history).clear().map_err(|_| "history_io")?;
-        core.refresh_tray();
-        Ok(())
-    })
-    .await
+    blocking(move || core.clear_history()).await
 }
 
 #[tauri::command]
@@ -283,7 +332,11 @@ pub async fn copy_text(core: AppCore<'_>, text: String) -> IpcResult<()> {
 
 #[tauri::command]
 pub async fn list_translate_languages(core: AppCore<'_>) -> IpcResult<Vec<String>> {
-    let saved = core.settings().translate.favorites;
+    let tr = core.settings().translate;
+    if tr.local_model.is_some() {
+        return Ok(crate::translate::CODES.iter().map(|(name, _)| name.to_string()).collect());
+    }
+    let saved = tr.favorites;
     // Offline: the saved favorites keep the pickers usable.
     blocking(move || Ok(crate::translate::languages().unwrap_or(saved))).await
 }
@@ -315,19 +368,28 @@ pub async fn speak_text(
 ) -> IpcResult<tauri::ipc::Response> {
     let core = Arc::clone(core.inner());
     blocking(move || {
-        let mut settings = core.settings().translate;
-        // A manual ID may have been entered before the list arrived.
-        // Use the local catalog when available. Never wait for a refresh to play audio.
-        if let Some(id) = &settings.speech_model {
-            if let Some(format) = core.engines.cloud.cached_speech_format(id) {
-                settings.speech_format = format;
-            }
-        }
-        crate::translate::speak(&text, language.as_deref(), voice.as_deref(), &settings)
-            .map(tauri::ipc::Response::new)
-            .map_err(Into::into)
+        speech_response(&core, &text, language.as_deref(), voice.as_deref())
     })
     .await
+}
+
+pub(super) fn speech_response(
+    core: &Core,
+    text: &str,
+    language: Option<&str>,
+    voice: Option<&str>,
+) -> IpcResult<tauri::ipc::Response> {
+    let mut settings = core.settings().translate;
+    // A manual ID may have been entered before the list arrived.
+    // Use the local catalog when available. Never wait for a refresh to play audio.
+    if let Some(id) = &settings.speech_model {
+        if let Some(format) = core.engines.cloud.cached_speech_format(id) {
+            settings.speech_format = format;
+        }
+    }
+    crate::translate::speak(text, language, voice, &settings)
+        .map(tauri::ipc::Response::new)
+        .map_err(Into::into)
 }
 
 /// Quick-translate window: `{ translation, detected, target }`.
@@ -337,13 +399,41 @@ pub async fn quick_translate(
     text: String,
     source: Option<String>,
     target: Option<String>,
+    group: Option<String>,
 ) -> IpcResult<Value> {
     let core = Arc::clone(core.inner());
+    let session = crate::translate::part_session();
+    let settings = core.settings();
     blocking(move || {
-        core.quick_translate(&text, source.as_deref(), target.as_deref())
+        core.quick_translate(&text, source.as_deref(), target.as_deref(), group, session, settings)
             .map_err(Into::into)
     })
     .await
+}
+
+/// Dictionary entry for the Translate window's dictionary button.
+#[tauri::command]
+pub async fn lookup_term(core: AppCore<'_>, term: String, source: String, target: String) -> IpcResult<Value> {
+    if core.settings().translate.local_model.is_some() { return Err("dict_unavailable".into()); }
+    blocking(move || crate::translate::dictionary(&term, &source, &target).map_err(Into::into)).await
+}
+
+/// IPA of the English side in the Translate window.
+#[tauri::command]
+pub fn alternatives_available(core: AppCore<'_>) -> bool {
+    core.settings().translate.local_model.is_none() && crate::translate::alternatives_available()
+}
+
+#[tauri::command]
+pub async fn translation_options(core: AppCore<'_>, selection: String, before: String, after: String, original: String, target: String) -> IpcResult<Vec<String>> {
+    if core.settings().translate.local_model.is_some() { return Err("invalid_setting".into()); }
+    blocking(move || crate::translate::options(&selection, &before, &after, &original, &target).map_err(Into::into)).await
+}
+
+#[tauri::command]
+pub async fn ipa_text(core: AppCore<'_>, text: String, variant: String) -> IpcResult<String> {
+    if core.settings().translate.local_model.is_some() { return Err("ipa_unavailable".into()); }
+    blocking(move || crate::translate::ipa(&text, &variant).map_err(Into::into)).await
 }
 
 #[tauri::command]

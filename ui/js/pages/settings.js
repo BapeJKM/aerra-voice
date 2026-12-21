@@ -1,20 +1,23 @@
-// Settings: one scrolling page of sections with a table of contents on the left.
+// Settings routes mount only the selected category or model page.
 
 import { invoke, listen, bufferedEvents, keyLabel } from "../ipc.js";
 import { t, getLanguage, errorText, modelName, modelNote } from "../i18n.js";
 import { h, icon, iconButton, switchInput, segmented, formatBytes } from "../dom.js";
 import { recommendedModel } from "./setup.js";
 import { picker } from "../picker.js";
-import { TRANSLATE_MODELS, DEFAULT_TRANSLATE_MODEL, modelPicker, translationPicker, translatorId, builtInVoice } from "../translate-models.js";
+import { openGlossary } from "../glossary.js";
+import { TONES, translationTone, routerId, TRANSLATE_MODELS, DEFAULT_TRANSLATE_MODEL, modelPicker, translationPicker, translatorId, builtInVoice } from "../translate-models.js";
 
 const WHISPER_LANGS = "en ru uk af am ar as az ba be bg bn bo br bs ca cs cy da de el es et eu fa fi fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro sa sd si sk sl sn so sq sr su sv sw ta te tg th tk tl tr tt ur uz vi yi yo yue zh".split(" ");
 const PRIORITY_LANGS = 3;
 
 
-const SECTIONS = ["engine", "cleanup", "text", "language", "microphone", "translate", "behavior", "about"];
-const SECTION_TITLE = {
-  engine: "s_engine", cleanup: "s_cleanup", language: "s_language", microphone: "s_mic", translate: "s_translate",
-  text: "s_text", behavior: "s_behavior", about: "s_about",
+const CATEGORIES = {
+  engine: "s_models", language: "s_language", microphone: "s_mic", cleanup: "s_cleanup",
+  text: "s_text", translate: "s_translate", behavior: "s_behavior", privacy: "s_privacy", about: "s_about",
+};
+const MODEL_PAGES = {
+  engine: "s_engine", editor: "s_cleanup", translation: "s_translate", speech: "s_speech", keys: "s_api_key",
 };
 
 /** A labelled settings row. */
@@ -24,109 +27,99 @@ function row(title, hint, ...controls) {
     h("div.row-control", null, controls));
 }
 
-export function settingsPage(app) {
-  aboutResult = null; // a check result belongs to this visit only
-  const engineCleanups = [];
-  const editorCleanups = [];
-  // Tray changes arrive through the same settings event as local edits.
-  const engineKey = () => [app.settings.engine, app.settings.local_model, app.settings.cloud_model, app.settings.device, app.status.gpu.backend, app.status.hardware?.gpu].join("|");
+export function settingsPage(app, sub) {
+  aboutResult = null;
+  const active = Object.hasOwn(CATEGORIES, sub) || Object.hasOwn(MODEL_PAGES, sub) ? sub : "engine";
+  const models = Object.hasOwn(MODEL_PAGES, active);
+  const category = models ? "engine" : active;
+  const box = h("div.box");
+  const cleanups = [];
   let previous = app.settings;
-  const micCleanups = [];
-  let lastEngineKey = "";
-  const boxes = Object.fromEntries(SECTIONS.map((s) => [s, h("div.box")]));
-  const renderers = {
-    engine: () => {
-      for (const c of engineCleanups.splice(0)) c();
-      lastEngineKey = engineKey();
-      renderEngine(app, boxes.engine, engineCleanups, renderers.engine);
-    },
-    language: () => renderLanguage(app, boxes.language),
-    microphone: () => {
-      for (const dispose of micCleanups.splice(0)) dispose();
-      renderMic(app, boxes.microphone, micCleanups);
-    },
-    translate: () => renderTranslate(app, boxes.translate),
-    cleanup: () => {
-      for(const dispose of editorCleanups.splice(0)) dispose();
-      renderCleanup(app, boxes.cleanup, editorCleanups);
-    },
-    text: () => renderText(app, boxes.text),
-    behavior: () => renderBehavior(app, boxes.behavior),
-    about: () => renderAbout(app, boxes.about),
+  const render = () => {
+    for (const dispose of cleanups.splice(0)) dispose();
+    switch (active) {
+      case "engine": return renderEngine(app, box, cleanups);
+      case "editor": return renderEditor(app, box, cleanups);
+      case "translation": return renderTranslationModels(app, box, cleanups);
+      case "speech": return box.replaceChildren(...readAloudRows(app.settings.translate,
+        translate => app.update({ translate }), app));
+      case "keys": return box.replaceChildren(keyRow(app, "openrouter"));
+      case "language": return renderLanguage(app, box);
+      case "microphone": return renderMic(app, box, cleanups);
+      case "translate": return renderTranslate(app, box);
+      case "cleanup": return renderCleanup(app, box);
+      case "text": return renderText(app, box);
+      case "behavior": return renderBehavior(app, box);
+      case "privacy": return renderPrivacy(app, box, cleanups);
+      case "about": return renderAbout(app, box);
+    }
   };
-  for (const render of Object.values(renderers)) render();
+  render();
 
-  const toc = h("nav.toc", { "aria-label": t("nav_settings") },
-    SECTIONS.map((s) => h("a", {
-      href: "#settings/" + s,
-      "data-section": s,
-      onclick: (e) => { e.preventDefault(); document.getElementById(s)?.scrollIntoView({ behavior: "smooth" }); },
-    }, t(SECTION_TITLE[s]))));
-
-  const sections = SECTIONS.map((s) => h("section.section", { id: s },
-    h("h2", null, t(SECTION_TITLE[s])),
-    s === "engine" || s === "cleanup" ? h("p.hint", null, t(s === "engine" ? "s_engine_hint" : "s_cleanup_hint")) : null,
-    boxes[s]));
-
-  // Highlight the section in view: the last one whose top passed the sticky bar, or the last
-  // section once the page is scrolled to the bottom (short sections never reach the top).
-  const markCurrent = () => {
-    const atBottom = window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4;
-    let current = sections[0].id;
-    for (const s of sections) if (s.getBoundingClientRect().top <= 120) current = s.id;
-    if (atBottom) current = sections[sections.length - 1].id;
-    for (const a of toc.children) a.classList.toggle("current", a.dataset.section === current);
-  };
-  window.addEventListener("scroll", markCurrent, { passive: true });
-  requestAnimationFrame(markCurrent);
+  const links = (items, selected) => Object.entries(items).map(([id, label]) => h("a", {
+    href: "#settings/" + id, "data-section": id,
+    ...(id === selected ? { class: "current", "aria-current": "page" } : {}),
+  }, t(label)));
+  const toc = h("nav.toc", { "aria-label": t("nav_settings") }, links(CATEGORIES, category));
+  const section = h("section.section", { id: active },
+    h("h2", null, t(CATEGORIES[category])),
+    models ? h("nav.model-pages", { "aria-label": t("s_models") }, links(MODEL_PAGES, active)) : null,
+    box);
+  const el = h("div.page.settings-page", null,
+    h("div.page-head", null, h("h1", null, t("nav_settings"))),
+    h("div.settings", null, toc, h("div.sections", null, section)));
 
   const off = app.on((kind) => {
-    if (kind === "update") { renderers.about(); return; }
-    if (kind !== "status" && kind !== "settings") return;
-    if (engineKey() !== lastEngineKey) renderers.engine();
+    if (kind === "updateChecked") { aboutResult = null; return; }
+    if (kind === "update" && active === "about") return render();
+    if (kind === "status" && active === "engine") return box.querySelector(".device-row")?.syncDevice();
     if (kind !== "settings") return;
+    const before = previous;
     const next = app.settings;
-    if (previous.language !== next.language) renderers.language();
-    if (previous.microphone !== next.microphone) renderers.microphone();
-    if (JSON.stringify(previous.translate) !== JSON.stringify(next.translate) ||
-        previous.engine !== next.engine || previous.ai_cleanup.local_model !== next.ai_cleanup.local_model) renderers.translate();
-    if (previous.engine !== next.engine || previous.basic_cleanup !== next.basic_cleanup ||
-        previous.ai_cleanup.prompt !== next.ai_cleanup.prompt || previous.ai_cleanup.model !== next.ai_cleanup.model || previous.ai_cleanup.local_model !== next.ai_cleanup.local_model || previous.ai_cleanup.enabled !== next.ai_cleanup.enabled || previous.output_mode !== next.output_mode) {
-      renderers.cleanup();
-      renderers.text();
-    }
     previous = next;
+    const changed = (...keys) => keys.some(key => JSON.stringify(before[key]) !== JSON.stringify(next[key]));
+    const translated = (...keys) => keys.some(key =>
+      JSON.stringify(before.translate[key]) !== JSON.stringify(next.translate[key]));
+    // Keep controls mounted during device changes, downloads and unrelated updates.
+    switch (active) {
+      case "engine":
+        if (changed("engine", "local_model", "cloud_model")) render();
+        else box.querySelector(".device-row")?.syncDevice();
+        break;
+      case "translation":
+        if (translated("model", "reasoning", "offline_model", "quick_engine", "local_model") || changed("local_model")) render();
+        else box.querySelector(".device-row")?.syncDevice();
+        break;
+      case "editor": if (changed("ai_cleanup", "editor_device")) render(); break;
+      case "cleanup": if (changed("ai_cleanup", "basic_cleanup")) render(); break;
+      case "privacy":
+        if (changed("save_history", "use_dictionary", "cloud_dictionary") ||
+            translated("cloud_glossary", "cache_parts", "glossary")) render();
+        break;
+      case "language": if (changed("language", "ui_language")) render(); break;
+      case "microphone": if (changed("microphone")) render(); break;
+      case "translate": if (changed("translate")) render(); break;
+      case "speech": if (translated("speech_model", "speech_voice", "speech_format", "default_voice")) render(); break;
+      case "text":
+        if (changed("engine", "ai_cleanup", "output_mode") || translated("layout_fix", "layout_exclusions")) render();
+        break;
+    }
   });
-
-  const el = h("div.page", null,
-    h("div.page-head", null, h("h1", null, t("nav_settings"))),
-    h("div.settings", null, toc, h("div.sections", null, sections)));
-
-  return {
-    el,
-    dispose() {
-      off();
-      window.removeEventListener("scroll", markCurrent);
-      for (const c of [...micCleanups.splice(0), ...engineCleanups.splice(0), ...editorCleanups.splice(0)]) c();
-    },
-  };
+  return { el, dispose() {
+    off();
+    for (const dispose of cleanups.splice(0)) dispose();
+  } };
 }
 
 // --- Engine -----------------------------------------------------------------------------------
 
 function routerModel(app, editing) {
   const title = t(editing ? "ai_quality" : "s_cloud_model");
-  const hint = editing ? (app.settings.engine === "openrouter" ? t("ai_same_key") : null) : t("cloud_model_hint");
+  const hint = h("a.settings-link", { href: "#settings/keys" }, t("s_api_key"));
   const current = () => editing ? app.settings.ai_cleanup.model : app.settings.cloud_model;
   const update = id => app.update(editing ? {ai_cleanup:{model:id}} : {cloud_model:id});
-  const part = s => /^[a-z0-9][a-z0-9_.-]{0,95}$/i.test(s);
-  function valid(id) {
-    const [author, model, ...extra] = id.split("/");
-    return !extra.length && model && (author === "@preset" ? part(model) :
-      part(author.replace(/^~/, "")) && model.length <= 150 && model.split(":").every(part));
-  }
   const select = modelPicker({
-    label:title, value:current(), valid, onChange:update,
+    label:title, value:current(), valid:routerId, onChange:update,
     command:editing ? "list_cleanup_models" : "list_cloud_models",
     map:m => ({
       value:m.id, label:m.name,
@@ -137,47 +130,84 @@ function routerModel(app, editing) {
   return row(title, hint, h("div.router-model", null, select.el));
 }
 
-function renderEngine(app, box, cleanups, rerender) {
+// Keep the list, open controls and scroll anchor mounted when the device changes.
+// The grid measures the longest localized description at the actual window width.
+function deviceRow(app, offline) {
+  const title = t(offline ? (app.settings.translate.local_model ? "tr_device" : "voice_device") : "s_device");
+  const values = ["auto", "cpu", "gpu"];
+  const selected = () => (offline ? app.settings.translate.offline_device : app.settings.device) ?? "auto";
+  let pending = 0;
+  const choices = segmented(values.map(value => ({
+    value, label:value === "auto" ? t("device_auto") : value.toUpperCase(),
+  })), selected(), async value => {
+    pending++;
+    try {
+      return await app.update(offline ? {translate:{offline_device:value}} : {device:value});
+    } finally {
+      pending--;
+      if (!pending) choices.syncValue(selected());
+    }
+  }, title);
+  const hints = h("div.device-hints");
+  const element = row(title, hints, choices);
+  element.classList.add("device-row");
+  let previous;
+  element.syncDevice = () => {
+    const device = selected();
+    const backend = app.status.gpu.backend;
+    const gpu = app.status.hardware?.gpu;
+    const key = [device, backend, gpu].join("|");
+    if (key === previous) return;
+    previous = key;
+    if (!pending) choices.syncValue(device);
+    let active = t("device_hint_" + device);
+    let sizing = values.map(value => t("device_hint_" + value));
+    if (!offline) {
+      const model = modelName(app.settings.local_model);
+      const cpu = model + " · " + t("device_cpu");
+      const card = name => [model, gpu, name].filter(Boolean).join(" · ");
+      const fallback = t(gpu ? "gpu_unavailable" : "gpu_none") + " " + cpu;
+      const actual = backend === "cpu" ? (device === "gpu" ? fallback : cpu)
+        : card(backend === "cuda" ? "CUDA" : backend === "metal" ? "Metal" : "Vulkan");
+      active = actual;
+      // The API reports CPU before the graphics backend becomes active.
+      // Keep the sizing texts independent of that transition.
+      sizing = [cpu, fallback, card("Vulkan")];
+    }
+    hints.replaceChildren(h("span", null, active),
+      ...sizing.map(text => h("span", { "aria-hidden":"true" }, text)));
+  };
+  element.syncDevice();
+  return element;
+}
+
+function renderEngine(app, box, cleanups) {
   const cfg = app.settings;
   const engines = ["local", "openrouter"];
   const content = [
     row(t("engine_runs"), null, segmented(
       engines.map((e) => ({ value: e, label: t("engine_" + e) })),
       cfg.engine,
-      async (engine) => { if (await app.update({ engine })) rerender(); },
+      (engine) => app.update({ engine }),
       t("s_engine"))),
   ];
 
   if (cfg.engine === "local") {
+    content.push(deviceRow(app, false));
+    // How long the local model stays ready after the last dictation (0 = always).
+    content.push(row(t("s_model_idle"), null, segmented(
+      [5, 30, 120, 480, 0].map((m) => ({ value: m, label: t("model_idle_" + m) })),
+      cfg.model_idle_minutes ?? 30, (v) => app.update({ model_idle_minutes: v }), t("s_model_idle"))));
     const models = h("ul.models");
     content.push(models);
     loadModels(app, models, cleanups);
   } else {
-    content.push(keyRow(app, "openrouter"));
     content.push(routerModel(app, false));
-  }
-  const enabled = cfg.device !== "cpu";
-  const adapter = app.status.hardware?.gpu;
-  const backend = app.status.gpu.backend;
-  const deviceInfo = [
-    adapter && t("gpu_detected", {name:adapter}),
-    t("gpu_scope"),
-    cfg.engine === "local" && enabled && (backend === "cpu"
-      ? t("gpu_fixed", {name:modelName(cfg.local_model)})
-      : modelName(cfg.local_model) + " · " + (backend === "cuda" ? "CUDA" : "Vulkan")),
-  ].filter(Boolean).join(". ");
-  content.push(row(t("s_device"), deviceInfo, switchInput(enabled,
-    on => app.update({device:on ? "auto" : "cpu"}), t("s_device"))));
-  if (cfg.engine === "local") {
-    // How long the local model stays in memory after the last dictation (0 = never unload).
-    content.push(row(t("s_model_idle"), t("s_model_idle_hint"), segmented(
-      [30, 120, 480, 0].map((m) => ({ value: m, label: t("model_idle_" + m) })),
-      cfg.model_idle_minutes ?? 30, (v) => app.update({ model_idle_minutes: v }), t("s_model_idle"))));
   }
   box.replaceChildren(...content);
 }
 
-async function loadModels(app, list, cleanups, editing=false) {
+async function loadModels(app, list, cleanups, editing=false, translating=false) {
   const lang = getLanguage();
   let models = [];
   const rows = new Map();
@@ -193,19 +223,18 @@ async function loadModels(app, list, cleanups, editing=false) {
   });
   sub("model_done", ({ id }) => {
     const m = models.find((x) => x.id === id);
-    if (m) { m.installed = true; m.downloading = false; swap(m); }
+    if (m) { m.installed = true; m.checking = false; m.downloading = false; swap(m); }
   });
-  sub("model_failed", ({ id, error_key }) => {
+  sub("model_failed", ({ id }) => {
     const m = models.find((x) => x.id === id);
     if (m && m.downloading) { m.downloading = false; swap(m); }
-    if (m && error_key !== "cancelled") app.toast(t(error_key), "error");
   });
 
   try {
     await events.ready();
     if (!alive) return;
-    models = (await invoke("list_models")).filter(m=>m.id.startsWith("edit-")===editing);
-    for (const m of models) m.recommended = recommendedModel(m, app.status.hardware);
+    models = await invoke("list_models", { editing, translating, preview: true });
+    for (const m of models) m.recommended = !translating && recommendedModel(m, app.status.hardware);
   } catch (e) {
     events.dispose();
     if (alive) app.toastError(e);
@@ -214,7 +243,7 @@ async function loadModels(app, list, cleanups, editing=false) {
   if (!alive) return;
 
   const render = (m) => {
-    const active = (editing ? app.settings.ai_cleanup.local_model : app.settings.local_model) === m.id;
+    const active = (translating ? app.settings.translate.local_model : editing ? app.settings.ai_cleanup.local_model : app.settings.local_model) === m.id;
     const name = modelName(m.id);
     const side = h("div.model-side");
     if (m.downloading) {
@@ -224,6 +253,8 @@ async function loadModels(app, list, cleanups, editing=false) {
           m.downloading = false;
           swap(m);
         }));
+    } else if (m.checking) {
+      side.append(h("span.tag.plain", { "aria-busy":"true" }, t("model_verifying")));
     } else if (!m.installed) {
       side.append(h("button.btn.small", { type: "button", onclick: () => {
         m.downloading = true;
@@ -239,7 +270,7 @@ async function loadModels(app, list, cleanups, editing=false) {
     } else {
       side.append(
         h("button.btn.small", { type: "button", onclick: async () => {
-          if (await app.update(editing ? {ai_cleanup:{enabled:true,local_model:m.id}} : { local_model: m.id })) for (const x of models) swap(x);
+          if (await app.update(translating ? {translate:{local_model:m.id}} : editing ? {ai_cleanup:{enabled:true,local_model:m.id}} : { local_model: m.id })) for (const x of models) swap(x);
         } }, t("use")),
         iconButton("trash", t("delete"), async () => {
           try {
@@ -252,7 +283,7 @@ async function loadModels(app, list, cleanups, editing=false) {
     return h("li.model", { "data-id": m.id },
       h("div", null,
         h("div.model-name", null, name, m.recommended ? h("span.tag", null, t("recommended")) : null),
-        h("div.model-note", null, [modelNote(m.id), formatBytes(m.size_bytes, lang)].filter(Boolean).join(" · "))),
+        h("div.model-note", null, [modelNote(m.id), formatBytes(m.size_bytes, lang).replace(" ", "\u00a0")].filter(Boolean).join(" · "))),
       side);
   };
   const swap = (m) => {
@@ -264,6 +295,30 @@ async function loadModels(app, list, cleanups, editing=false) {
 
   list.replaceChildren(...models.map((m) => { const r = render(m); rows.set(m.id, r); return r; }));
   events.flush();
+  if (!models.some(m => m.checking)) return;
+  await verifyPending();
+
+  async function verifyPending() {
+    try {
+      const checked = await invoke("list_models", { editing, translating });
+      if (!alive) return;
+      for (const result of checked) {
+        const row = models.find(m => m.id === result.id);
+        if (!row?.checking) continue;
+        row.checking = false;
+        row.installed = result.installed;
+        swap(row);
+      }
+    } catch (e) {
+      if (!alive) return;
+      app.toastError(e);
+      const retry = h("button.btn.small", { type:"button", onclick: () => {
+        retry.replaceWith(h("span.tag.plain", { "aria-busy":"true" }, t("model_verifying")));
+        verifyPending();
+      } }, t("cc_refresh"));
+      list.querySelector('[aria-busy="true"]')?.replaceWith(retry);
+    }
+  }
 }
 
 /** API key row: saved state, replace, delete, check. Keys never come back from the backend. */
@@ -381,7 +436,7 @@ function usageText(u) {
 
 // --- Language ---------------------------------------------------------------------------------
 
-function renderLanguage(app, box) {
+export function speechLanguages() {
   const lang = getLanguage();
   const names = new Intl.DisplayNames([lang], { type: "language" });
   const nameOf = (code) => {
@@ -391,9 +446,13 @@ function renderLanguage(app, box) {
   const head = WHISPER_LANGS.slice(0, PRIORITY_LANGS);
   const rest = WHISPER_LANGS.slice(PRIORITY_LANGS).sort((a, b) => nameOf(a).localeCompare(nameOf(b), lang));
   const opt = (code) => ({ value: code, label: nameOf(code) });
+  return [{ value: "auto", label: t("lang_auto") }, ...head.map(opt), { separator: true }, ...rest.map(opt)];
+}
+
+function renderLanguage(app, box) {
   const speech = picker({
     label: t("s_rec_language"), value: app.settings.language, search: true,
-    options: [{ value: "auto", label: t("lang_auto") }, ...head.map(opt), { separator: true }, ...rest.map(opt)],
+    options: speechLanguages(),
     onChange: (language) => app.update({ language }),
   });
 
@@ -502,10 +561,8 @@ function renderMic(app, box, cleanups) {
 
 // --- Translation ------------------------------------------------------------------------------
 
-const TONES = ["normal", "chat", "raw"];
-
 const MAX_FAVORITES = 100; // same bound as the backend: in practice no cap
-let translateLanguages = null;
+const translateLanguages = new Map();
 
 function readAloudRows(tr, save, app) {
   const id = tr.speech_model || "";
@@ -547,9 +604,82 @@ function readAloudRows(tr, save, app) {
   });
   if (id) speech.load();
   return [
-    row(t("speech_model"), t("speech_hint"), h("div.router-model", null, speech.el)),
-    row(t("speech_voice"), id ? t("voice_hint") : null, h("div.router-model", null, voice.el)),
+    row(t("speech_model"), null, h("div.router-model", null, speech.el)),
+    row(t("speech_voice"), null, h("div.router-model", null, voice.el)),
   ];
+}
+
+function renderTranslationModels(app, box, cleanups) {
+  const tr = app.settings.translate;
+  const save = translate => app.update({ translate });
+  const models = h("ul.models");
+  loadModels(app, models, cleanups, false, true);
+  const local = tr.local_model;
+  const section = row(t("tr_local"), t("tr_local_hint"),
+    local ? h("button.btn.small", { type:"button", onclick: () => save({local_model:null, offline_model:null}) },
+      t("tr_use_cloud")) : null);
+  if (local) {
+    box.replaceChildren(section, models, deviceRow(app, true),
+      row(t("s_engine"), t("tr_local_voice"), h("a.settings-link", {href:"#settings/engine"}, modelName(app.settings.local_model))));
+    return;
+  }
+  const modelId = tr.model ?? DEFAULT_TRANSLATE_MODEL;
+  // A custom model offers the reasoning levels OpenRouter lists for it, after its own setting.
+  const ownLevel = { value: "default", label: t("reasoning_default") };
+  const reasoning = picker({
+    label: t("tr_reasoning"), value: tr.reasoning?.[modelId] ?? "default", options: [ownLevel],
+    onChange: (level) => save({ reasoning: { [modelId]: level } }),
+  });
+  const reasoningRow = row(t("tr_reasoning"), t("tr_reasoning_hint"), reasoning.el);
+  reasoningRow.hidden = true;
+  const model = translationPicker(modelId, id => save({model:id}), false, (entries) => {
+    if (preset) return;
+    const levels = entries.find((m) => m.id === modelId)?.efforts ?? [];
+    const chosen = tr.reasoning?.[modelId];
+    reasoning.setOptions([ownLevel, ...levels.map((l) => ({ value: l, label: t("reasoning_" + l) }))],
+      levels.includes(chosen) ? chosen : "default");
+    reasoningRow.hidden = levels.length === 0;
+  });
+  const preset = TRANSLATE_MODELS.find(m => m.id === modelId);
+  if (!preset) model.load();
+  const offline = ["small", "medium", "large-v3", "base", "tiny"];
+  const online = { value: null, label: "OpenRouter" };
+  const voiceOptions = ids => [online, ...offline.filter(id => ids.has(id)).map(id => ({
+    value: id, label: "Whisper " + modelName(id),
+  }))];
+  const voiceHint = h("span", null, t("voice_provider_hint"));
+  let voiceLoad = 0;
+  async function loadVoiceModels() {
+    const mine = ++voiceLoad;
+    try {
+      const models = await invoke("list_models", { editing: false });
+      if (mine !== voiceLoad || !voice.el.isConnected) return;
+      const ids = new Set(models.filter(m => m.installed).map(m => m.id));
+      voiceHint.textContent = tr.offline_model && !ids.has(tr.offline_model)
+        ? "Whisper " + tr.offline_model + " · " + t("offline_model_missing") : t("voice_provider_hint");
+      voice.setOptions(voiceOptions(ids));
+    } catch (e) { app.toastError(e); }
+  }
+  const voice = picker({
+    label: t("voice_provider"), value: tr.offline_model ?? null,
+    options: [online], emptyLabel: tr.offline_model ? "Whisper " + tr.offline_model : "OpenRouter",
+    onOpen: loadVoiceModels,
+    onChange: offline_model => save({ offline_model }),
+  });
+  loadVoiceModels();
+
+  box.replaceChildren(
+    row(t("voice_provider"), voiceHint, voice.el),
+    ...(tr.offline_model ? [deviceRow(app, true)] : []),
+    row(t("tr_model"), preset?.id === "@preset/gpt-luna" ? t(preset.hint) : null, h("div.router-model", null, model.el)),
+    reasoningRow,
+    row(t("quick_engine"), null, segmented([
+      { value: null, label: t("quick_engine_default") },
+      { value: "local", label: t("engine_local") },
+      { value: "openrouter", label: "OpenRouter" },
+    ], tr.quick_engine ?? null, quick_engine => save({ quick_engine }), t("quick_engine"))),
+    section, models,
+  );
 }
 
 function renderTranslate(app, box) {
@@ -571,15 +701,20 @@ function renderTranslate(app, box) {
       }, ".fav-btn") : null)));
   const add = picker({
     label: t("tr_add_language"), value: null, search: true,
-    options: [{ value: "", label: t("tr_add_language") }],
+    options: [], emptyLabel: t("tr_add_language"), wholeRows: true,
     onChange: (name) => { if (name) save({ favorites: [...tr.favorites, name] }); },
   });
   add.el.classList.toggle("disabled", tr.favorites.length >= MAX_FAVORITES);
   add.el.querySelector("button").disabled = tr.favorites.length >= MAX_FAVORITES;
   const fill = (list) => add.setOptions(
-    [{ value: "", label: t("tr_add_language") }, ...list.filter((l) => !tr.favorites.includes(l)).map((l) => ({ value: l, label: l }))], "");
-  if (translateLanguages) fill(translateLanguages);
-  else invoke("list_translate_languages").then((list) => { translateLanguages = list; fill(list); }).catch(() => {});
+    list.filter(l => !tr.favorites.includes(l)).map(l => ({ value: l, label: l })), null);
+  const local = !!tr.local_model;
+  if (translateLanguages.has(local)) fill(translateLanguages.get(local));
+  else invoke("list_translate_languages").then((list) => {
+    if (local !== !!app.settings.translate.local_model) return;
+    translateLanguages.set(local, list);
+    fill(list);
+  }).catch(() => {});
 
   const target = picker({
     label: t("tr_target"), value: tr.target,
@@ -588,29 +723,35 @@ function renderTranslate(app, box) {
   });
 
   const modelId = tr.model ?? DEFAULT_TRANSLATE_MODEL;
-  const model = translationPicker(modelId, id => save({model:id}));
-  const preset = TRANSLATE_MODELS.find(m => m.id === modelId);
-  if (!preset) model.load();
   const nextKey = tr.next_keys ? tr.next_keys.map(keyLabel).join("+") : null;
 
-  const luna = modelId === "@preset/gpt-luna";
-  const style = luna && tr.style === "raw" ? "chat" : tr.style;
+  const { style, available } = translationTone(modelId, tr.style);
   const tone = segmented(TONES.map((v) => ({ value: v, label: t("tone_" + v) })), style,
     (style) => save({ style }), t("tr_tone"));
-  if (luna) tone.querySelector('[data-value="raw"]').disabled = true;
+  if (!available.includes("raw")) tone.querySelector('[data-value="raw"]').disabled = true;
   const raw = style === "raw";
   const address = segmented(["auto", "formal", "informal"].map((v) => ({ value: v, label: t("address_" + v) })),
     raw ? "informal" : tr.formality, (formality) => save({ formality }), t("tr_address"));
   for (const b of address.children) b.disabled = raw;
 
+  // Live translation in the Translate window: switch first, then the pause, like Lower other apps.
+  const seconds = (ms) => t("eta_sec", { s: (ms / 1000).toLocaleString(getLanguage(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }) });
+  const delayValue = h("span.value", null, seconds(tr.live_delay_ms));
+  const delay = h("input", {
+    type: "range", min: 200, max: 4000, step: 100, value: tr.live_delay_ms, disabled: !tr.live, "aria-label": t("tr_live"),
+    oninput: (e) => { delayValue.textContent = seconds(Number(e.target.value)); },
+    onchange: (e) => save({ live_delay_ms: Number(e.target.value) }),
+  });
+
   box.replaceChildren(
     row(t("tr_favorites"), t("tr_favorites_hint"), chips, add.el),
-    row(t("tr_target"), nextKey ? t("tr_target_hint_key", { key: nextKey }) : t("tr_target_hint"), target.el),
-    ...(app.settings.engine === "local" && app.settings.ai_cleanup.local_model ? [keyRow(app, "openrouter")] : []),
-    row(t("tr_model"), preset ? t(preset.hint) : "OpenRouter", h("div.router-model", null, model.el)),
-    row(t("tr_tone"), t("tone_hint_" + style), tone),
-    row(t("tr_address"), t(raw ? "tr_address_raw" : "tr_address_hint"), address),
-    ...readAloudRows(tr, save, app),
+    row(t("tr_target"), nextKey ? t("tr_target_hint_key", { key: nextKey }) : null, target.el),
+    ...(tr.local_model ? [] : [row(t("tr_tone"), style === "raw" ? t("tone_hint_raw") : null, tone),
+    row(t("tr_address"), raw ? t("tr_address_raw") : null, address),
+    row(t("gl_title") + " · " + tr.glossary.length, null,
+      h("button.btn", { type: "button", onclick: () => openGlossary(app) }, t("prompt_edit")))]),
+    row(t("tr_live"), t("tr_live_hint"),
+      switchInput(tr.live, (v) => { delay.disabled = !v; save({ live: v }); }, t("tr_live")), delay, delayValue),
   );
 }
 
@@ -657,17 +798,11 @@ async function editPrompt(app, button) {
   validate();
 }
 
-function renderCleanup(app, box, cleanups) {
+function renderEditor(app, box, cleanups) {
   const cfg = app.settings;
   const ai = cfg.ai_cleanup;
-  const basic = switchInput(cfg.basic_cleanup && !ai.enabled,
-    (v) => app.update({ basic_cleanup: v }), t("basic_cleanup"));
-  basic.querySelector("input").disabled = ai.enabled;
-  // The service and the model stay visible while AI editing is off, so the choice is never hidden.
   const rows = [
-    row(t("ai_cleanup"), t(ai.enabled ? "ai_on_hint" : "ai_off_hint"), switchInput(ai.enabled,
-      (v) => app.update({ai_cleanup:{enabled:v}}), t("ai_cleanup"))),
-    row(t("editor_source"), t("local_edit_hint"), segmented(
+    row(t("editor_source"), null, segmented(
       [{value:"local",label:t("engine_local")},{value:"openrouter",label:"OpenRouter"}],
       ai.local_model ? "local" : "openrouter",
       (v) => app.update({ai_cleanup:{local_model:v==="local"?(ai.local_model ?? app.status.hardware.editor):null}}),
@@ -677,11 +812,24 @@ function renderCleanup(app, box, cleanups) {
     const list = h("ul.models");
     rows.push(list);
     loadModels(app, list, cleanups, true);
+    rows.push(row(t("editor_device"), null, switchInput(cfg.editor_device !== "cpu",
+      on => app.update({editor_device:on ? "auto" : "cpu"}), t("editor_device"))));
   } else {
     rows.push(routerModel(app, true));
-    // With cloud recognition the OpenRouter key row already sits in the Recognition section.
-    if (cfg.engine !== "openrouter") rows.push(keyRow(app, "openrouter"));
   }
+  box.replaceChildren(...rows);
+}
+
+function renderCleanup(app, box) {
+  const cfg = app.settings;
+  const ai = cfg.ai_cleanup;
+  const basic = switchInput(cfg.basic_cleanup && !ai.enabled,
+    (v) => app.update({ basic_cleanup: v }), t("basic_cleanup"));
+  basic.querySelector("input").disabled = ai.enabled;
+  const rows = [
+    row(t("ai_cleanup"), h("a.settings-link", {href:"#settings/editor"}, t("s_models")), switchInput(ai.enabled,
+      (v) => app.update({ai_cleanup:{enabled:v}}), t("ai_cleanup"))),
+  ];
   if (ai.enabled) {
     const button = h("button.btn.small", { type: "button", onclick: () => editPrompt(app, button) }, t("prompt_edit"));
     rows.push(row(t("prompt_title"), t(ai.prompt ? "prompt_custom" : "prompt_builtin"), button));
@@ -698,15 +846,67 @@ function renderText(app, box) {
   const liveHint = !ai.enabled ? (cfg.engine === "openrouter" ? "editor_cloud_live" : null)
     : ai.local_model ? "editor_live" : "editor_cloud_edit_live";
   const hint = cfg.output_mode === "type" && liveHint ? t(liveHint) : null;
+  const layout = cfg.translate.layout_fix;
+  const exclusions = h("input.input", {value:(cfg.translate.layout_exclusions ?? []).join(", "),
+    placeholder:"Code.exe, Slack.exe", "aria-label":t("layout_exclusions")});
+  const apply = h("button.btn.small", {onclick:() => {
+    const names = exclusions.value.split(",").map(s => s.trim().toLowerCase()).filter(Boolean)
+      .map(s => s.endsWith(".exe") ? s : s + ".exe");
+    app.update({translate:{layout_exclusions:[...new Set(names)]}});
+  }}, t("save"));
   box.replaceChildren(
     row(t("output_mode"), hint,
       segmented([{ value: "paste", label: t("output_paste") }, { value: "type", label: t("output_type") }], cfg.output_mode,
         (output_mode) => app.update({ output_mode }), t("output_mode"))),
     row(t("keep_clipboard"), null, switchInput(cfg.keep_in_clipboard, (v) => app.update({ keep_in_clipboard: v }), t("keep_clipboard"))),
+    ...(!navigator.userAgent.includes("Windows") ? [] : [
+      row(t("layout_fix"), t("layout_hint"), switchInput(layout, layout_fix => app.update({translate:{layout_fix}}), t("layout_fix"))),
+      ...(layout ? [row(t("layout_exclusions"), t("layout_exclusions_hint"), exclusions, apply)] : []),
+    ]),
   );
 }
 
 // --- Behavior ---------------------------------------------------------------------------------
+
+function renderPrivacy(app, box, cleanups) {
+  const cfg = app.settings;
+  const toggle = (label, key, nested = false) => switchInput(
+    (nested ? cfg.translate : cfg)[key],
+    value => app.update(nested ? { translate: { [key]: value } } : { [key]: value }), t(label));
+  const link = key => h("button.btn.small", { type: "button", onclick: () => { location.hash = key; } }, t("nav_" + key));
+  const hints = toggle("p_hints", "cloud_dictionary");
+  if (!cfg.use_dictionary) {
+    const input = hints.querySelector("input");
+    input.disabled = true;
+    input.checked = false;
+  }
+  const clear = h("button.btn.small", { type: "button", disabled: true, onclick: async () => {
+    try {
+      await invoke("clear_translation_cache");
+      await refresh();
+    } catch (e) { app.toastError(e); }
+  } }, t("p_clear"));
+  const blocks = row(t("p_cache"), t("p_cache_note", { n: "…" }), clear, toggle("p_cache", "cache_parts", true));
+  async function refresh() {
+    const n = await invoke("translation_cache_size");
+    blocks.querySelector(".row-hint").textContent = t("p_cache_note", { n });
+    clear.disabled = !n;
+  }
+  refresh().catch(app.toastError);
+  const onFocus = () => refresh().catch(app.toastError);
+  window.addEventListener("focus", onFocus);
+  cleanups.push(() => window.removeEventListener("focus", onFocus));
+  box.replaceChildren(
+    row(t("p_history"), t("p_history_note"), link("history"), toggle("p_history", "save_history")),
+    row(t("p_words"), t("p_words_note"), link("dictionary"), toggle("p_words", "use_dictionary")),
+    row(t("p_hints"), t("p_hints_note"), hints),
+    row(t("p_glossary"), t("p_glossary_note"),
+      h("button.btn.small", { type: "button", onclick: () => openGlossary(app) }, t("prompt_edit")),
+      toggle("p_glossary", "cloud_glossary", true)),
+    blocks,
+    row(t("p_examples"), t("p_examples_note")),
+  );
+}
 
 function renderBehavior(app, box) {
   const cfg = app.settings;
@@ -742,7 +942,7 @@ let aboutResult = null;
 function renderAbout(app, box) {
   const status = h("p.status-line", { role: "status" });
   // A version found by the background check shows at once; the button checks again.
-  if (aboutResult?.bad) {
+  if (!app.newVersion && aboutResult?.bad) {
     status.className = "status-line bad";
     status.textContent = aboutResult.text;
   } else if (app.newVersion) {
@@ -757,11 +957,11 @@ function renderAbout(app, box) {
     status.className = "status-line";
     status.textContent = "…";
     try {
-      const r = await invoke("check_update");
-      app.newVersion = r.available ? r.version : null;
+      await app.checkUpdate();
       aboutResult = { text: t("up_to_date"), bad: false };
     } catch (e) {
       // A build without update signing is not an error the user can fix: say it plainly.
+      if (app.newVersion) app.toastError(e);
       aboutResult = { text: errorText(e), bad: e?.code !== "update_unavailable" };
     }
     app.emit("update");

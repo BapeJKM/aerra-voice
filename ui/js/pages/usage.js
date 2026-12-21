@@ -36,8 +36,14 @@ export function usagePage(app) {
   const fmt=(n)=>n==null?"·":n.toLocaleString(locale);
   const card=(title,value,detail,svg)=>h("section.metric",null,
     h("div.metric-label",null,icon(svg),t(title)),h("strong",null,value),detail?h("small",null,detail):null);
+  const date = new Intl.DateTimeFormat(locale, {timeZone:"UTC"});
+  const weekday = new Intl.DateTimeFormat(locale, {weekday:"short", timeZone:"UTC"});
+  const month = new Intl.DateTimeFormat(locale, {month:"short", timeZone:"UTC"});
+  let revision = 0;
   async function render(){
+    const request = ++revision;
     const history=await invoke("get_history",{limit:500});
+    if (request !== revision) return;
     const now=new Date(), today=day(now);
     const data=summarize(history,today);
     const start=today-(now.getDay()+6)%7-23*7;
@@ -46,16 +52,16 @@ export function usagePage(app) {
     let lastMonth;
     for(let i=0;i<168;i++){
       const n=start+i, d=new Date(n*86400000), row=i%7+2, col=Math.floor(i/7)+2;
-      if(i<7)grid.append(h("small",{style:place(row,1)},d.toLocaleDateString(locale,{weekday:"short",timeZone:"UTC"})));
+      if(i<7)grid.append(h("small",{style:place(row,1)},weekday.format(d)));
       if(row===2 && lastMonth!==d.getUTCMonth() && (col!==2 || d.getUTCDate()<16)){
 
         lastMonth=d.getUTCMonth();
-        grid.append(h("small.month",{style:place(1,Math.min(col,24))+" / span 2"},d.toLocaleDateString(locale,{month:"short",timeZone:"UTC"})));
+        grid.append(h("small.month",{style:place(1,Math.min(col,24))+" / span 2"},month.format(d)));
       }
       if(n>today)continue;
       const words=data.days.get(n)||0;
       const level=words===0?0:words<50?1:words<200?2:words<500?3:4;
-      const title=d.toLocaleDateString(locale,{timeZone:"UTC"})+" · "+t("usage_words")+" "+fmt(words);
+      const title=date.format(d)+" · "+t("usage_words")+" "+fmt(words);
       grid.append(h("i",{title, "aria-label":title, "data-level":level,style:place(row,col)}));
     }
     el.replaceChildren(h("div.page-head",null,h("h1",null,t("nav_usage"))),
@@ -76,5 +82,5 @@ export function usagePage(app) {
   }
   render().catch(app.toastError);
   const dispose=app.on(kind=>{if(kind==="dictation")render().catch(app.toastError);});
-  return {el,dispose};
+  return {el,dispose(){ revision++; dispose(); }};
 }

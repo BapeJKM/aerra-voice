@@ -17,7 +17,7 @@ export function keyId(code) {
 
 function bindings(settings) {
   const tr = settings?.translate ?? {};
-  return [settings?.hotkey?.keys, tr.dictate_hotkey?.keys, tr.text_keys, tr.show_keys, tr.next_keys, tr.quick_keys]
+  return [settings?.hotkey?.keys, tr.dictate_hotkey?.keys, tr.text_keys, tr.show_keys, tr.next_keys, tr.quick_keys, ...(tr.prompts ?? []).map(p => p.keys)]
     .filter((keys) => Array.isArray(keys) && keys.length);
 }
 
@@ -33,9 +33,21 @@ export function noticeHotkeys(getSettings, notify) {
   window.addEventListener("keydown", (e) => {
     const id = keyId(e.code);
     if (!id) return;
+    // Focus may move between the opening shortcut and its key-up events.
+    // Drop stale modifiers before matching a new chord.
+    const flags = [["ctrl", e.ctrlKey], ["alt", e.altKey], ["shift", e.shiftKey], ["win", e.metaKey]];
+    for (const [prefix, held] of flags) {
+      if (!held) {
+        down.delete(prefix + "_l");
+        down.delete(prefix + "_r");
+      }
+    }
     down.add(id);
     if (document.querySelector("dialog[open]")) return;
-    const hit = bindings(getSettings()).some((keys) => keys.includes(id) && keys.every((k) => down.has(k)));
+    if (flags.some(([prefix, held]) => held && !down.has(prefix + "_l") && !down.has(prefix + "_r"))) return;
+    if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && /^(Alt|Shift)/.test(e.code)) return;
+    const hit = bindings(getSettings()).some((keys) => keys.includes(id) && keys.every(k => down.has(k))
+      && ![...down].some(k => /^(alt|ctrl|shift|win)_/.test(k) && !keys.includes(k)));
     if (!hit) return;
     e.preventDefault();
     if (!e.repeat) notify();

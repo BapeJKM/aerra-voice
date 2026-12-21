@@ -2,7 +2,7 @@
 use crate::{
     engines::{transcription_client, wait_for_http},
     secrets,
-    settings::{Formality, Provider, Translate, TranslateStyle},
+    settings::{Formality, GlossaryEntry, Provider, Translate, TranslateStyle, GLOSSARY_PER_DIRECTION},
 };
 use serde_json::{json, Value};
 use std::{
@@ -25,7 +25,15 @@ pub enum Target {
 }
 
 /// Two-letter codes, from translate.aerra.io `src/languages.ts` LANGUAGE_CODES.
-const CODES: &[(&str, &str)] = &[
+pub(crate) fn speech_language(code: &str) -> Option<&'static str> {
+    CODES.iter().find(|(_, id)| *id == code).map(|(name, _)| *name)
+}
+
+fn language_code(name: &str) -> Option<&'static str> {
+    CODES.iter().find(|(known, _)| *known == name).map(|(_, id)| *id)
+}
+
+pub(crate) const CODES: &[(&str, &str)] = &[
     ("Russian", "ru"), ("English (US)", "en"), ("English (UK)", "en"), ("Ukrainian", "uk"),
     ("Bulgarian", "bg"), ("Arabic", "ar"), ("Chinese (Simplified)", "zh"), ("Chinese (Traditional)", "zh"),
     ("Czech", "cs"), ("Danish", "da"), ("Dutch", "nl"), ("Estonian", "et"), ("Finnish", "fi"),
@@ -89,6 +97,12 @@ pub fn request_body_from(text: &str, t: &Translate, source: Option<&str>, target
     let mut body = json!({"text": text, "source": source.unwrap_or("auto"), "target": target, "style": style_name(style)});
     if let Some(id) = t.model.as_deref().filter(|id| valid_model(id)) {
         body["model"] = json!(id);
+        // Only a custom model takes a reasoning pick; the pinned ones use the server's level.
+        if !MODELS.iter().any(|m| m.id == id) {
+            if let Some(level) = t.reasoning.get(id).filter(|l| *l != "default") {
+                body["effort"] = json!(level);
+            }
+        }
     }
     let formality = match t.formality {
         Formality::Formal => Some("formal"),
@@ -102,7 +116,85 @@ pub fn request_body_from(text: &str, t: &Translate, source: Option<&str>, target
     if spoken {
         body["spoken"] = json!(true);
     }
+    let glossary = glossary_for(text, if t.cloud_glossary && t.sharing.valid() { &t.glossary } else { &[] }, source, target);
+    if !glossary.is_empty() {
+        body["glossary"] = json!(glossary);
+    }
     body
+}
+
+/// Scripts written without spaces: a term may sit anywhere inside a word there.
+fn unsegmented(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0E00..=0x0E7F           // Thai
+        | 0x3005..=0x3007 | 0x3040..=0x30FF | 0x31F0..=0x31FF | 0xFF66..=0xFF9D // kana, Han marks
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF) // Han
+}
+
+/// Combining marks continue the word they follow.
+fn mark(c: char) -> bool {
+    matches!(u32::from(c),
+        0x0300..=0x036F | 0x0483..=0x0489 | 0x0591..=0x05BD | 0x0610..=0x061A | 0x064B..=0x065F
+        | 0x0900..=0x0903 | 0x093A..=0x094F | 0x0951..=0x0957 | 0x0962..=0x0963 | 0x0981..=0x0983
+        | 0x09BC..=0x09D7 | 0x0B82..=0x0BD7 | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF
+        | 0xFE20..=0xFE2F)
+}
+
+/// A character that continues a word in a spaced script.
+fn word(c: Option<&char>) -> bool {
+    c.is_some_and(|&c| (c.is_alphanumeric() || c == '_' || mark(c)) && !unsegmented(c))
+}
+
+/// The term occurs in the text as a whole word (inside unsegmented scripts: anywhere).
+pub(crate) fn term_in(text: &[char], term: &str) -> bool {
+    let key: Vec<char> = term.to_lowercase().chars().collect();
+    if key.is_empty() || key.len() > text.len() {
+        return false;
+    }
+    (0..=text.len() - key.len()).any(|i| {
+        text[i..i + key.len()] == key[..]
+            && !(word(key.first()) && i > 0 && word(text.get(i - 1)))
+            && !(word(key.last()) && word(text.get(i + key.len())))
+    })
+}
+
+/// The glossary part of a request: matching entries of `target`, longest term first, at most the
+/// server's limit. A known source sends pairs of that source, falling back to any-language entries;
+/// auto-detect sends triples labelled with their source and the server picks by the detected language.
+pub fn glossary_for(text: &str, entries: &[GlossaryEntry], source: Option<&str>, target: &str) -> Vec<Value> {
+    let folded: Vec<char> = text.to_lowercase().chars().collect();
+    let mut matches: Vec<&GlossaryEntry> = entries
+        .iter()
+        .filter(|e| e.target == target && term_in(&folded, &e.term))
+        .collect();
+    matches.sort_by_key(|e| std::cmp::Reverse(e.term.chars().count()));
+    let Some(source) = source.filter(|s| *s != "auto") else {
+        return matches
+            .into_iter()
+            .take(GLOSSARY_PER_DIRECTION)
+            .map(|e| match &e.source {
+                Some(from) => json!([e.term, e.preferred, from]),
+                None => json!([e.term, e.preferred]),
+            })
+            .collect();
+    };
+    let exact: std::collections::HashSet<String> = matches
+        .iter()
+        .filter(|e| e.source.as_deref() == Some(source))
+        .map(|e| e.term.to_lowercase())
+        .collect();
+    matches
+        .into_iter()
+        .filter(|e| match &e.source {
+            // "English (UK)" entries also serve "English (US)" speech, unless that pair has its own.
+            Some(from) => from == source
+                || (language_code(from).is_some_and(|code| language_code(source) == Some(code))
+                    && !exact.contains(&e.term.to_lowercase())),
+            None => !exact.contains(&e.term.to_lowercase()),
+        })
+        .take(GLOSSARY_PER_DIRECTION)
+        .map(|e| json!([e.term, e.preferred]))
+        .collect()
 }
 
 /// Alphabet of a layout language: the text must be mostly in it before the layout is trusted.
@@ -246,18 +338,69 @@ fn send(
     key: &str,
     cancelled: &AtomicBool,
 ) -> Result<Translation, &'static str> {
+    send_body(request_body_from(text, t, source, target, spoken), key, cancelled, || false)
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn caption_body(text: &str, t: &Translate, source: Option<&str>, target: &str, before: Option<&str>) -> Value {
+    // "English to English" is no translation request: let the server detect the language then.
+    let mut body = request_body_from(text, t, source.filter(|s| *s != target), target, true);
+    if let Some(before) = before {
+        body["context"] = json!({"before": {"source": before}});
+    }
+    body
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn caption(
+    text: &str, t: &Translate, source: Option<&str>, target: &str, before: Option<&str>,
+    cancelled: &AtomicBool, expired: impl Fn() -> bool,
+) -> Result<Translation, &'static str> {
+    active(cancelled)?;
+    if expired() || text.encode_utf16().count() > crate::selection::MAX_CHARS {
+        return Err("stale");
+    }
+    let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
+    send_body(caption_body(text, t, source, target, before), &key, cancelled, expired)
+}
+
+#[cfg(any(test, all(windows, feature = "desktop")))]
+fn study_body(term: &str, before: &str, after: &str, t: &Translate, target: &str) -> Value {
+    let mut body = request_body(term, t, target, false);
+    if !before.trim().is_empty() {
+        body["context"]["before"] = json!({"source": before});
+    }
+    if !after.trim().is_empty() {
+        body["context"]["after"] = json!(after);
+    }
+    body
+}
+
+#[cfg(all(windows, feature = "desktop"))]
+pub(crate) fn study(term: &str, before: &str, after: &str, t: &Translate, target: &str)
+    -> Result<Translation, &'static str> {
+    let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
+    send_body(study_body(term, before, after, t, target), &key, &AtomicBool::new(false), || false)
+}
+
+fn send_body(
+    body: Value, key: &str, cancelled: &AtomicBool, expired: impl Fn() -> bool,
+) -> Result<Translation, &'static str> {
     let request = transcription_client()?
         .post(format!("{TRANSLATE_API}/translate"))
         .bearer_auth(key)
         .timeout(TIMEOUT)
-        .json(&request_body_from(text, t, source, target, spoken));
+        .json(&body);
     let (status, body) = wait_for_http(
         async {
             let response = request.send().await.map_err(|_| "network_error")?;
             let status = response.status().as_u16();
             Ok((status, response.text().await.map_err(|_| "network_error")?))
         },
-        || active(cancelled),
+        || {
+            active(cancelled)?;
+            if expired() { Err("stale") } else { Ok(()) }
+        },
     )?;
     parse_response(status, &body)
 }
@@ -273,6 +416,107 @@ pub fn translate(
     translate_from(text, t, None, target, spoken, cancelled)
 }
 
+// Exact retries only. A late response cannot repopulate a closed or cleared session.
+struct PartCache {
+    session: u64,
+    entries: Vec<(Value, Translation, Instant)>,
+}
+impl PartCache {
+    const fn new() -> Self { Self { session: 0, entries: Vec::new() } }
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.session = self.session.wrapping_add(1);
+    }
+    fn prune(&mut self) {
+        self.entries.retain(|(_, _, at)| at.elapsed() < Duration::from_secs(600));
+    }
+    fn get(&mut self, session: u64, body: &Value) -> Option<Translation> {
+        if self.session != session { return None; }
+        self.prune();
+        self.entries.iter().find(|(k, _, _)| k == body).map(|(_, hit, _)| hit.clone())
+    }
+    fn insert(&mut self, session: u64, body: Value, result: Translation) {
+        if self.session != session { return; }
+        self.prune();
+        if self.entries.len() >= 64 { self.entries.remove(0); }
+        self.entries.push((body, result, Instant::now()));
+    }
+}
+static PARTS: Mutex<PartCache> = Mutex::new(PartCache::new());
+fn parts() -> std::sync::MutexGuard<'static, PartCache> {
+    PARTS.lock().unwrap_or_else(|e| e.into_inner())
+}
+pub fn clear_parts() { parts().clear(); }
+pub fn part_session() -> u64 { parts().session }
+pub fn part_count() -> usize {
+    let mut cache = parts();
+    cache.prune();
+    cache.entries.len()
+}
+
+#[test]
+fn retry_storage_obeys_expiry_reset_and_session_boundaries() {
+    let mut cache = PartCache::new();
+    let body = json!({"text":"first"});
+    let answer = Translation { text:"test".into(), detected:None, model:None };
+    cache.insert(0, body.clone(), answer.clone());
+    assert!(cache.get(0, &body).is_some());
+    assert!(cache.get(0, &json!({"text":"second"})).is_none());
+    cache.entries[0].2 -= Duration::from_secs(601);
+    assert!(cache.get(0, &body).is_none());
+    cache.insert(0, body.clone(), answer.clone());
+    cache.clear();
+    cache.insert(0, body.clone(), answer.clone());
+    assert!(cache.entries.is_empty());
+    cache.insert(1, body.clone(), answer);
+    assert!(cache.get(0, &body).is_none());
+    assert!(cache.get(1, &body).is_some());
+}
+
+fn split_part(text: &str) -> (&str, &str, &str) {
+    let mut units = 0;
+    let mut boundary = None;
+    let mut sentence = None;
+    for (i, c) in text.char_indices() {
+        units += c.len_utf16();
+        if units > crate::selection::MAX_CHARS {
+            let end = sentence.or(boundary).unwrap_or(i);
+            let tail = text[end..].trim_start();
+            let part = text[..end].trim_end();
+            return (part, &text[part.len()..text.len() - tail.len()], tail);
+        }
+        if units > crate::selection::MAX_CHARS / 2 && c.is_whitespace() {
+            boundary = Some(i);
+            if c == '\n' || text[..i].ends_with(['.', '?', '!', '。']) {
+                sentence = Some(i);
+            }
+        }
+    }
+    (text, "", "")
+}
+
+fn join_parts(mut text: &str, mut run: impl FnMut(&str) -> Result<Translation, &'static str>)
+    -> Result<Translation, &'static str> {
+    let mut out = Translation { text: String::new(), detected: None, model: None };
+    let mut mixed = false;
+    text = text.trim();
+    if text.is_empty() { return Err("select_text_first"); }
+    while !text.is_empty() {
+        let (part, space, rest) = split_part(text);
+        let result = run(part)?;
+        out.text.push_str(&result.text);
+        out.text.push_str(space);
+        if let (Some(a), Some(b)) = (&out.detected, &result.detected) {
+            mixed |= !same_language(a, b);
+        }
+        out.detected = out.detected.or(result.detected);
+        out.model = out.model.or(result.model);
+        text = rest;
+    }
+    if mixed { out.detected = None; }
+    Ok(out)
+}
+
 /// Translate from a known source language (None: auto-detect).
 pub fn translate_from(
     text: &str,
@@ -282,8 +526,29 @@ pub fn translate_from(
     spoken: bool,
     cancelled: &AtomicBool,
 ) -> Result<Translation, &'static str> {
+    translate_in_session(text, t, source, target, spoken, cancelled, None)
+}
+
+pub fn translate_in_session(
+    text: &str, t: &Translate, source: Option<&str>, target: &str,
+    spoken: bool, cancelled: &AtomicBool, session: Option<u64>,
+) -> Result<Translation, &'static str> {
+    let session = session.filter(|_| t.cache_parts);
     let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
-    send(text, t, source, target, spoken, &key, cancelled)
+    if text.encode_utf16().take(crate::selection::MAX_CHARS + 1).count() <= crate::selection::MAX_CHARS {
+        return send(text, t, source, target, spoken, &key, cancelled);
+    }
+    join_parts(text, |part| {
+        active(cancelled)?;
+        let Some(session) = session else {
+            return send(part, t, source, target, spoken, &key, cancelled);
+        };
+        let body = request_body_from(part, t, source, target, spoken);
+        if let Some(hit) = parts().get(session, &body) { return Ok(hit); }
+        let result = send(part, t, source, target, spoken, &key, cancelled)?;
+        parts().insert(session, body, result.clone());
+        Ok(result)
+    })
 }
 
 /// Speech can take longer than a translation: the server generates the whole clip first.
@@ -352,6 +617,125 @@ pub fn speak(text: &str, language: Option<&str>, voice: Option<&str>, t: &Transl
     )
 }
 
+/// translate.aerra.io's dictionary limits (src/dictionary.ts): one line, 4 words, 60 characters.
+const MAX_TERM_CHARS: usize = 60;
+const MAX_TERM_WORDS: usize = 4;
+/// translate.aerra.io's IPA limit (src/ipa.ts MAX_IPA_CHARS).
+pub const MAX_IPA_CHARS: usize = 600;
+
+/// The same check as the server, so a bad selection is refused before a paid request.
+pub fn dictionary_term_ok(term: &str) -> bool {
+    let t = term.trim();
+    !t.is_empty()
+        && t.encode_utf16().count() <= MAX_TERM_CHARS
+        && !t.contains('\n')
+        && t.split_whitespace().count() <= MAX_TERM_WORDS
+}
+
+pub fn ipa_variant_ok(variant: &str) -> bool {
+    matches!(variant, "English (US)" | "English (UK)")
+}
+
+/// Shared mapping of key and quota answers; None for any other status.
+fn key_status(status: u16) -> Option<&'static str> {
+    match status {
+        401 => Some("key_rejected"),
+        402 => Some("balance_empty"),
+        429 => Some("rate_limited"),
+        _ => None,
+    }
+}
+
+/// POST /api/v1/dictionary answers `{ entry }`; the entry is passed on as it is.
+pub fn parse_dictionary(status: u16, body: &str) -> Result<Value, &'static str> {
+    match status {
+        200 => {}
+        400 => return Err("dict_term_invalid"),
+        502 => return Err("dict_unavailable"),
+        s => return Err(key_status(s).unwrap_or("network_error")),
+    }
+    let v: Value = serde_json::from_str(body).map_err(|_| "network_error")?;
+    let entry = v.get("entry").filter(|e| e["entries"].is_array()).ok_or("dict_unavailable")?;
+    Ok(entry.clone())
+}
+
+/// POST /api/v1/ipa answers `{ ipa }`.
+pub fn parse_ipa(status: u16, body: &str) -> Result<String, &'static str> {
+    match status {
+        200 => {}
+        400 | 502 => return Err("ipa_unavailable"),
+        s => return Err(key_status(s).unwrap_or("network_error")),
+    }
+    let v: Value = serde_json::from_str(body).map_err(|_| "network_error")?;
+    v["ipa"].as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).ok_or("ipa_unavailable")
+}
+
+/// Dictionary entries take longer than a translation: the model writes a structured entry.
+const DICTIONARY_TIMEOUT: Duration = Duration::from_secs(40);
+
+/// One POST to the translator's API with the OpenRouter key; (status, body). Text is never logged.
+fn post(path: &str, body: &Value, timeout: Duration) -> Result<(u16, String), &'static str> {
+    let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
+    let request = transcription_client()?
+        .post(format!("{TRANSLATE_API}/{path}"))
+        .bearer_auth(key)
+        .timeout(timeout)
+        .json(body);
+    wait_for_http(
+        async {
+            let response = request.send().await.map_err(|_| "network_error")?;
+            let status = response.status().as_u16();
+            Ok((status, response.text().await.map_err(|_| "network_error")?))
+        },
+        || Ok(()),
+    )
+}
+
+/// Dictionary entry for a word or short phrase; source may be "auto".
+pub fn dictionary(term: &str, source: &str, target: &str) -> Result<Value, &'static str> {
+    if !dictionary_term_ok(term) {
+        return Err("dict_term_invalid");
+    }
+    let body = json!({ "term": term.trim(), "source": source, "target": target });
+    let (status, text) = post("dictionary", &body, DICTIONARY_TIMEOUT)?;
+    parse_dictionary(status, &text)
+}
+
+/// IPA of English text in the given accent.
+pub fn ipa(text: &str, variant: &str) -> Result<String, &'static str> {
+    if text.trim().is_empty() || text.encode_utf16().count() > MAX_IPA_CHARS || !ipa_variant_ok(variant) {
+        return Err("ipa_unavailable");
+    }
+    let (status, body) = post("ipa", &json!({ "text": text, "variant": variant }), TIMEOUT)?;
+    parse_ipa(status, &body)
+}
+
+static ALTERNATIVES: AtomicBool = AtomicBool::new(false);
+
+pub fn alternatives_available() -> bool {
+    ALTERNATIVES.load(Ordering::Relaxed)
+}
+
+fn parse_options(status: u16, text: &str) -> Result<Vec<String>, &'static str> {
+    if status != 200 { return Err(key_status(status).unwrap_or("network_error")); }
+    let body: Value = serde_json::from_str(text).map_err(|_| "network_error")?;
+    Ok(body["options"].as_array().ok_or("network_error")?.iter()
+        .filter_map(Value::as_str)
+        .filter(|s| !s.trim().is_empty() && !s.contains(['\n', '\r']) && s.encode_utf16().count() <= 650)
+        .take(5).map(str::to_owned).collect())
+}
+
+pub fn options(selection: &str, before: &str, after: &str, original: &str, target: &str) -> Result<Vec<String>, &'static str> {
+    if !alternatives_available() || selection.trim().is_empty() || selection.contains(['\n', '\r'])
+        || selection.encode_utf16().count() > 500 || before.encode_utf16().count() > 600
+        || after.encode_utf16().count() > 600 || original.encode_utf16().count() > 1600 {
+        return Err("network_error");
+    }
+    let body = json!({ "selection": selection, "before": before, "after": after, "original": original, "target": target });
+    let (status, response) = post("alternatives", &body, TIMEOUT)?;
+    parse_options(status, &response)
+}
+
 /// Language names from GET /api/v1/config, cached for 24 hours. No key needed.
 pub fn languages() -> Result<Vec<String>, &'static str> {
     static CACHE: Mutex<Option<(Instant, Vec<String>)>> = Mutex::new(None);
@@ -383,8 +767,59 @@ pub fn languages() -> Result<Vec<String>, &'static str> {
     if list.is_empty() {
         return Err("network_error");
     }
+    ALTERNATIVES.store(config["alternatives"] == true, Ordering::Relaxed);
     *CACHE.lock().map_err(|_| "network_error")? = Some((Instant::now(), list.clone()));
     Ok(list)
+}
+
+/// Configure only the private snapshot for the voice-translation hotkey.
+pub fn prepare_voice(s: &mut crate::settings::Settings) {
+    if s.translate.local_model.is_some() {
+        s.engine = crate::settings::Engine::Local;
+        s.output_mode = crate::settings::OutputMode::Paste;
+        s.translate_audio = false;
+        s.ai_cleanup.enabled = false;
+    } else if let Some(model) = &s.translate.offline_model {
+        s.engine = crate::settings::Engine::Local;
+        s.local_model = model.clone();
+        s.device = s.translate.offline_device;
+        s.language = "auto".into();
+        s.ai_cleanup.enabled = false;
+        s.output_mode = crate::settings::OutputMode::Paste;
+        s.translate_audio = true;
+    }
+}
+
+#[test]
+fn translate_gemma_voice_keeps_recognition_separate() {
+    let mut s = crate::settings::Settings::default();
+    s.engine = crate::settings::Engine::Openrouter;
+    s.local_model = "parakeet-ultra".into();
+    s.translate.offline_model = Some("medium".into());
+    s.translate.local_model = Some("translategemma-4b".into());
+    s.ai_cleanup.enabled = true;
+    prepare_voice(&mut s);
+    assert_eq!(s.engine, crate::settings::Engine::Local);
+    assert_eq!(s.local_model, "parakeet-ultra");
+    assert!(!s.ai_cleanup.enabled && !s.translate_audio);
+    assert_eq!(s.output_mode, crate::settings::OutputMode::Paste);
+}
+
+#[test]
+fn offline_voice_is_explicit_and_never_uses_cloud_or_typing() {
+    let mut s = crate::settings::Settings::default();
+    s.engine = crate::settings::Engine::Openrouter;
+    prepare_voice(&mut s);
+    assert!(!s.translate_audio);
+    s.device = crate::settings::Device::Cpu;
+    s.translate.offline_model = Some("small".into());
+    s.ai_cleanup.enabled = true;
+    prepare_voice(&mut s);
+    assert_eq!(s.engine, crate::settings::Engine::Local);
+    assert_eq!(s.local_model, "small");
+    assert_eq!(s.device, crate::settings::Device::Auto);
+    assert!(s.translate_audio && !s.ai_cleanup.enabled);
+    assert!(!dictation_plan(&s, true).live);
 }
 
 /// How one dictation runs. Translation is pasted once at the end: never streamed untranslated
@@ -422,6 +857,9 @@ pub fn short_label(t: &Translate) -> String {
         .find(|(name, _)| *name == t.target)
         .map_or_else(|| t.target.chars().take(2).collect::<String>(), |(_, c)| (*c).to_owned())
         .to_uppercase();
+    if let Some(size) = t.local_model.as_deref().and_then(|id| id.strip_prefix("translategemma-")) {
+        return format!("{code} · {}", size.to_uppercase());
+    }
     let tone = match effective_style(t) {
         TranslateStyle::Normal => "Normal",
         TranslateStyle::Chat => "Chat",
@@ -433,6 +871,81 @@ pub fn short_label(t: &Translate) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn glossary_accepts_the_same_language_from_another_region() {
+        let entry = |source: &str, preferred: &str| GlossaryEntry {
+            source: Some(source.into()), target: "Russian".into(), term: "lift".into(), preferred: preferred.into(),
+        };
+        let pick = |entries: &[GlossaryEntry]| glossary_for("Take the lift", entries, Some("English (US)"), "Russian");
+        assert_eq!(pick(&[entry("English (UK)", "лифт")]), [json!(["lift", "лифт"])]);
+        assert_eq!(pick(&[entry("English (UK)", "лифт"), entry("English (US)", "подвезти")]), [json!(["lift", "подвезти"])]);
+        assert!(pick(&[entry("German", "лифт")]).is_empty());
+    }
+
+    #[test]
+    #[cfg(all(windows, feature = "desktop"))]
+    fn stopped_and_expired_caption_requests_never_read_a_key() {
+        let t=Translate::default();
+        for (stopped, code) in [(true,"cancelled"),(false,"stale")] {
+            let result=caption("Hello",&t,None,"Russian",None,&AtomicBool::new(stopped),||true);
+            assert_eq!(result.unwrap_err(),code);
+        }
+    }
+
+    #[test]
+    fn caption_context_is_separate_from_text_and_absent_by_default() {
+        let t = Translate::default();
+        let text = "It cost me two grand.";
+        let prior = "I bought a new GPU yesterday.";
+        let mut body = caption_body(text, &t, None, "Russian", Some(prior));
+        assert_eq!(body["text"], text);
+        assert_eq!(body.as_object_mut().unwrap().remove("context").unwrap(),
+            json!({"before":{"source":prior}}));
+        assert_eq!(body, caption_body(text, &t, None, "Russian", None));
+        assert_eq!(caption_body(text, &t, Some("English (US)"), "Russian", None)["source"], "English (US)");
+        assert_eq!(caption_body(text, &t, Some("Russian"), "Russian", None)["source"], "auto");
+        assert_eq!(body, request_body(text, &t, "Russian", true));
+        assert!(body.get("context").is_none());
+    }
+
+    #[test]
+    fn alternatives_are_bounded_and_do_not_hide_provider_errors() {
+        let options = parse_options(200, r#"{"options":["","a","b","a\nb","c","d","e","f"]}"#).unwrap();
+        assert_eq!(options, ["a", "b", "c", "d", "e"]);
+        assert_eq!(parse_options(429, ""), Err("rate_limited"));
+        assert_eq!(parse_options(200, "{}"), Err("network_error"));
+    }
+
+    #[test]
+    fn mixed_language_parts_do_not_reverse_the_whole_translation() {
+        let text = format!("{}\n{}", "a".repeat(3000), "я".repeat(3000));
+        let out = join_parts(&text, |s| Ok(Translation {
+            text: s.into(), model: None,
+            detected: Some(if s.is_ascii() { "English" } else { "Russian" }.into()),
+        })).unwrap();
+        assert_eq!(out.detected, None);
+        assert_eq!(out.text, text);
+    }
+
+    #[test]
+    fn study_preserves_both_sides_of_the_selected_occurrence() {
+        let t = Translate::default();
+        let body = study_body("bank", "A bank by the river ", " was flooded.", &t, "Russian");
+        assert_eq!(body["text"], "bank");
+        assert_eq!(body["context"], json!({"before":{"source":"A bank by the river "},"after":" was flooded."}));
+        assert!(study_body("bank", "", "", &t, "Russian").get("context").is_none());
+    }
+
+    #[test]
+    fn long_text_keeps_unicode_and_paragraphs_across_requests() {
+        let text = format!("{}.\n\n{} {}", "x".repeat(3300), "🙂".repeat(5100), "word ".repeat(4100));
+        let result = join_parts(&text, |s| {
+            assert!(!s.is_empty() && s.encode_utf16().count() <= 5000);
+            Ok(Translation { text: s.into(), detected: None, model: None })
+        }).unwrap();
+        assert_eq!(result.text, text.trim());
+    }
 
     #[test]
     fn layout_language_needs_an_own_alphabet_and_matching_text() {
@@ -468,6 +981,41 @@ mod tests {
         t.speech_format = crate::settings::SpeechFormat::Wav;
         assert_eq!(speech_body("x", Some("Russian"), Some("female"), &t),
             json!({"text":"x","language":"Russian","model":"a/b","modelVoice":"V.1","format":"wav"}));
+    }
+
+    #[test]
+    fn dictionary_terms_follow_the_server_limits() {
+        assert!(dictionary_term_ok(" thorough "));
+        assert!(dictionary_term_ok("take it for granted"));
+        assert!(!dictionary_term_ok("one two three four five"));
+        assert!(!dictionary_term_ok("two\nlines"));
+        assert!(!dictionary_term_ok("   "));
+        assert!(dictionary_term_ok(&"ё".repeat(60)));
+        assert!(!dictionary_term_ok(&"ё".repeat(61)));
+    }
+
+    #[test]
+    fn dictionary_answer_is_the_entry_or_a_notify_key() {
+        let body = r#"{"entry":{"lang":"English","headword":"thorough","entries":[{"pos":"adj","senses":[{"translations":["тщательный"]}]}]}}"#;
+        let entry = parse_dictionary(200, body).unwrap();
+        assert_eq!(entry["headword"], "thorough");
+        assert_eq!(parse_dictionary(200, r#"{"entry":{"entries":"x"}}"#), Err("dict_unavailable"));
+        assert_eq!(parse_dictionary(400, "{}"), Err("dict_term_invalid"));
+        assert_eq!(parse_dictionary(502, "{}"), Err("dict_unavailable"));
+        assert_eq!(parse_dictionary(401, "{}"), Err("key_rejected"));
+        assert_eq!(parse_dictionary(402, "{}"), Err("balance_empty"));
+        assert_eq!(parse_dictionary(429, "{}"), Err("rate_limited"));
+        assert_eq!(parse_dictionary(500, "{}"), Err("network_error"));
+    }
+
+    #[test]
+    fn ipa_answer_is_trimmed_text_or_unavailable() {
+        assert_eq!(parse_ipa(200, r#"{"ipa":" ˈhɛloʊ "}"#), Ok("ˈhɛloʊ".to_owned()));
+        assert_eq!(parse_ipa(200, r#"{"ipa":""}"#), Err("ipa_unavailable"));
+        assert_eq!(parse_ipa(400, "{}"), Err("ipa_unavailable"));
+        assert_eq!(parse_ipa(502, "{}"), Err("ipa_unavailable"));
+        assert_eq!(parse_ipa(402, "{}"), Err("balance_empty"));
+        assert!(ipa_variant_ok("English (UK)") && !ipa_variant_ok("German"));
     }
 
     #[test]
@@ -513,6 +1061,21 @@ mod tests {
     }
 
     #[test]
+    fn body_sends_the_reasoning_mode_picked_for_a_custom_model_only() {
+        let mut tr = t();
+        tr.reasoning.insert("google/gemini-x".into(), "high".into());
+        tr.reasoning.insert("@preset/gpt-luna".into(), "high".into());
+        tr.model = Some("google/gemini-x".into());
+        assert_eq!(request_body("x", &tr, "Russian", false)["effort"], "high");
+        tr.model = Some("acme/other".into());
+        assert!(request_body("x", &tr, "Russian", false).get("effort").is_none());
+        tr.reasoning.insert("acme/other".into(), "default".into());
+        assert!(request_body("x", &tr, "Russian", false).get("effort").is_none());
+        tr.model = Some("@preset/gpt-luna".into());
+        assert!(request_body("x", &tr, "Russian", false).get("effort").is_none());
+    }
+
+    #[test]
     fn body_source_is_auto() {
         let b = request_body("привет", &t(), "English (US)", false);
         assert_eq!(b["source"], "auto");
@@ -535,6 +1098,76 @@ mod tests {
     fn body_sets_spoken_only_for_dictation() {
         assert!(request_body("x", &t(), "German", false).get("spoken").is_none());
         assert_eq!(request_body("x", &t(), "German", true)["spoken"], true);
+    }
+
+    fn entry(source: Option<&str>, target: &str, term: &str, preferred: &str) -> GlossaryEntry {
+        GlossaryEntry {
+            source: source.map(Into::into),
+            target: target.into(),
+            term: term.into(),
+            preferred: preferred.into(),
+        }
+    }
+
+    fn gift() -> Vec<GlossaryEntry> {
+        vec![
+            entry(Some("German"), "Russian", "Gift", "токсин"),
+            entry(Some("English (US)"), "Russian", "Gift", "сувенир"),
+            entry(None, "Russian", "Gift", "резерв"),
+        ]
+    }
+
+    #[test]
+    fn glossary_known_source_takes_its_pair_before_the_fallback() {
+        let g = gift();
+        for (source, preferred) in [("German", "токсин"), ("English (US)", "сувенир"), ("French", "резерв")] {
+            assert_eq!(glossary_for("a gift", &g, Some(source), "Russian"), vec![json!(["Gift", preferred])]);
+        }
+        // Never reversed: Russian into German has no entries.
+        assert!(glossary_for("Gift", &g, Some("Russian"), "German").is_empty());
+        // No fallback and no matching source: nothing.
+        assert!(glossary_for("Gift", &g[..2], Some("French"), "Russian").is_empty());
+    }
+
+    #[test]
+    fn glossary_auto_detect_sends_labelled_triples() {
+        let mut g = gift();
+        g.push(entry(Some("English (US)"), "Russian", "other", "другое"));
+        assert_eq!(
+            glossary_for("Gift", &g, None, "Russian"),
+            vec![json!(["Gift", "токсин", "German"]), json!(["Gift", "сувенир", "English (US)"]), json!(["Gift", "резерв"])]
+        );
+    }
+
+    #[test]
+    fn glossary_matches_whole_words_and_inside_unsegmented_scripts() {
+        let g = vec![
+            entry(None, "Russian", "work space", "рабочая область"),
+            entry(None, "Russian", "work", "работа"),
+            entry(None, "Russian", "東京", "Токио"),
+            entry(None, "Russian", "C++", "Си плюс плюс"),
+        ];
+        let terms = |text: &str| -> Vec<String> {
+            glossary_for(text, &g, Some("English (US)"), "Russian").iter().map(|v| v[0].as_str().unwrap().to_owned()).collect()
+        };
+        assert_eq!(terms("My WORK space, work."), ["work space", "work"]);
+        assert!(terms("homework and workers").is_empty());
+        assert_eq!(terms("私は東京に行く"), ["東京"]);
+        assert_eq!(terms("I write C++code"), ["C++"]);
+        assert!(terms("Ok").is_empty());
+    }
+
+    #[test]
+    fn glossary_request_is_capped_and_omitted_when_nothing_matches() {
+        let mut s = t();
+        s.glossary = (0..150).map(|i| entry(None, "Russian", &format!("t{i}"), "x")).collect();
+        let text: Vec<String> = (0..150).map(|i| format!("t{i}")).collect();
+        assert!(request_body(&text.join(" "), &s, "Russian", false).get("glossary").is_none());
+        s.cloud_glossary = true;
+        let body = request_body(&text.join(" "), &s, "Russian", false);
+        assert_eq!(body["glossary"].as_array().unwrap().len(), GLOSSARY_PER_DIRECTION);
+        assert!(request_body("nothing here", &s, "Russian", false).get("glossary").is_none());
+        assert!(request_body("t1", &s, "German", false).get("glossary").is_none());
     }
 
     #[test]

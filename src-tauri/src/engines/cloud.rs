@@ -152,6 +152,12 @@ pub struct CloudModel {
     pub name: String,
     pub price_label: Option<String>,
     pub latency_ms: Option<u64>,
+    /// Reasoning levels a text model takes, lowest first; "none" only when reasoning can be off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
+    /// The model's own default level.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -249,8 +255,7 @@ impl Cloud {
         ensure_active()?;
         let key = key()?;
         // A metadata outage must not prevent dictation. Omit unverified hints.
-        let catalog = settings
-            .dictionary
+        let catalog = settings.spelling(true)
             .iter()
             .any(|term| !term.trim().is_empty())
             .then(|| {
@@ -268,7 +273,7 @@ impl Cloud {
             audio,
             &settings.cloud_model,
             &settings.language,
-            &settings.dictionary,
+            settings.spelling(true),
             model,
         )?;
         let audio_ms = audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
@@ -506,6 +511,8 @@ impl CatalogModel {
                 // The public STT catalog has no typed price units.
                 price_label: None,
                 latency_ms: latency_seconds.map(|seconds| (seconds * 1000.0).round() as u64),
+                efforts: Vec::new(),
+                effort: None,
             },
             available,
             expiration_date: details.and_then(|model| model.expiration_date.clone()),
@@ -555,6 +562,8 @@ fn visible_models(catalog: &[CatalogModel], saved: &str, today: NaiveDate) -> Ve
             name: saved.to_owned(),
             price_label: None,
             latency_ms: None,
+            efforts: Vec::new(),
+            effort: None,
         });
     }
     models
@@ -642,12 +651,52 @@ fn text_model(value: &Value) -> Option<CloudModel> {
     {
         return None;
     }
+    let (efforts, effort) = reasoning_levels(&value["reasoning"]);
     Some(CloudModel {
         id: id.into(),
         name: value["name"].as_str().unwrap_or(id).into(),
         price_label: None,
         latency_ms: None,
+        efforts,
+        effort,
     })
+}
+
+/// OpenRouter's per-model reasoning object, read like the translator's src/catalog.ts:
+/// supported_efforts null means every level, a missing field means no choice; xhigh and max are left out.
+fn reasoning_levels(r: &Value) -> (Vec<String>, Option<String>) {
+    let Some(named) = r.get("supported_efforts") else {
+        return (vec![], None);
+    };
+    let mut efforts: Vec<String> = crate::settings::REASONING_LEVELS
+        .iter()
+        .filter(|&&e| e != "none" && (named.is_null() || named.as_array().is_some_and(|a| a.iter().any(|v| v == e))))
+        .map(|&e| e.to_owned())
+        .collect();
+    if r["mandatory"] != true {
+        efforts.insert(0, "none".into());
+    }
+    if efforts.is_empty() {
+        return (vec![], None);
+    }
+    let default = if r["default_enabled"] == false { Some("none") } else { r["default_effort"].as_str() };
+    let effort = default.filter(|d| efforts.iter().any(|e| e == d)).map(str::to_owned);
+    (efforts, effort)
+}
+
+#[test]
+fn text_models_carry_the_reasoning_levels_they_take() {
+    let mut m = json!({"id":"openai/gpt-x","name":"GPT X","architecture":{"input_modalities":["text"],"output_modalities":["text"]},"endpoints":["/api/v1/chat/completions"],
+        "reasoning":{"supported_efforts":["xhigh","high","low"],"default_effort":"low","default_enabled":true,"mandatory":false}});
+    let model = text_model(&m).unwrap();
+    assert_eq!(model.efforts, ["none", "low", "high"]);
+    assert_eq!(model.effort.as_deref(), Some("low"));
+    m["reasoning"] = json!({"supported_efforts":null,"default_enabled":false,"mandatory":true});
+    let model = text_model(&m).unwrap();
+    assert_eq!(model.efforts, ["minimal", "low", "medium", "high"]);
+    assert_eq!(model.effort, None);
+    m.as_object_mut().unwrap().remove("reasoning");
+    assert!(text_model(&m).unwrap().efforts.is_empty());
 }
 
 #[test]

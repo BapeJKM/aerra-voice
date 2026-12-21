@@ -1,5 +1,6 @@
 // History rows shared by Home and History: text, time, what made it, copy and delete.
 
+import { rememberButton } from "./corrections.js";
 import { invoke } from "../ipc.js";
 import { t, tn, getLanguage } from "../i18n.js";
 import { h, iconButton, icon } from "../dom.js";
@@ -20,14 +21,15 @@ export function actionOf(item) {
 }
 
 export function dictationList(app, items, { onDelete, withTime = true } = {}) {
-  return h("ul.list", null, items.map((item) => row(app, item, onDelete, withTime)));
+  const clock = withTime === "time" ? new Intl.DateTimeFormat(getLanguage(), { hour:"2-digit", minute:"2-digit" }) : null;
+  return h("ul.list", null, items.map((item) => row(app, item, onDelete, clock)));
 }
 
-function row(app, item, onDelete, withTime) {
+function row(app, item, onDelete, clock) {
   const time = new Date(item.ts * 1000);
   const lang = getLanguage();
-  const when = withTime === "time"
-    ? time.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" })
+  const when = clock
+    ? clock.format(time)
     : relative(time, lang);
 
   const copyBtn = iconButton("copy", t("copy"), async () => {
@@ -52,6 +54,10 @@ function row(app, item, onDelete, withTime) {
     translated ? h("p.item-source", null, item.source_text) : null,
     h("span.item-meta", null, [when, t("act_" + action), direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ")),
     h("div.item-actions", null,
+      translated && item.source_text && item.target ? iconButton("arrow", t("history_open"), async () => {
+        try { await invoke("reopen_translation", { id: item.id }); } catch (e) { app.toastError(e); }
+      }) : null,
+      rememberButton(app, item),
       copyBtn,
       copySource,
       iconButton("trash", t("delete"), async () => {

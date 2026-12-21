@@ -1,6 +1,6 @@
 use crate::engines::{
-    PARAKEET_FILES, PARAKEET_ID, PARAKEET_REDUX_FILES, PARAKEET_REDUX_ID, PARAKEET_ULTRA_ID,
-    WHISPER_FILE,
+    GIGAAM_FILES, GIGAAM_ID, PARAKEET_FILES, PARAKEET_ID, PARAKEET_REDUX_FILES,
+    PARAKEET_PSY2_ID, PARAKEET_REDUX_ID, PARAKEET_ULTRA_ID, WHISPER_FILE,
 };
 use reqwest::{
     header::{ACCEPT_ENCODING, CONTENT_RANGE, RANGE},
@@ -39,6 +39,7 @@ pub struct ModelInfo {
     pub id: &'static str,
     pub size_bytes: u64,
     pub installed: bool,
+    pub checking: bool,
     pub recommended: bool,
     pub downloading: bool,
 }
@@ -118,6 +119,39 @@ const RIBBON_ARCHIVE: ModelFile = ModelFile {
     sha256: "fddc7856f0d0bba14ce162963c0cb56001d0f1358c6fb56eb475161bf5e1c39c",
 };
 static MODELS: &[Model] = &[
+    Model {
+        id: "translategemma-4b",
+        repo: "mradermacher/translategemma-4b-it-GGUF",
+        rev: "d37868f759d2f817a43d28dd80cf9f982ffa62fd",
+        files: &[ModelFile {
+            name: "model.gguf",
+            source_name: "translategemma-4b-it.Q4_K_M.gguf",
+            size: 2489909760,
+            sha256: "81200d03e843d2ec1ece6eeafe7d13cb6e5211e1fcd336ade55790b683a08330",
+        }],
+    },
+    Model {
+        id: "translategemma-12b",
+        repo: "mradermacher/translategemma-12b-it-GGUF",
+        rev: "41d7c8aa650b26791225ad9d0597e674e680da96",
+        files: &[ModelFile {
+            name: "model.gguf",
+            source_name: "translategemma-12b-it.Q4_K_M.gguf",
+            size: 7300794112,
+            sha256: "b7aac4b4be7ab0c49b6556c29c4467e74313df7f1e95d9f9676bb2adf0afa528",
+        }],
+    },
+    Model {
+        id: "translategemma-27b",
+        repo: "mradermacher/translategemma-27b-it-GGUF",
+        rev: "22fb50537007ccd41c41a0f0f0482e0fdb3335ab",
+        files: &[ModelFile {
+            name: "model.gguf",
+            source_name: "translategemma-27b-it.Q4_K_M.gguf",
+            size: 16546704480,
+            sha256: "7f1e67c4ecfec676b38c1ea2ef85c46fafe2f02d3c050fb9540e51787405d8a3",
+        }],
+    },
     Model {
         id: "ribbon-1",
         repo: "OpenWhispr/ribbon-1",
@@ -235,6 +269,35 @@ static MODELS: &[Model] = &[
             "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2",
         )],
     ),
+    // GigaAM Multilingual v2 (MIT, ai-sage) exported to sherpa-onnx's NeMo transducer format
+    // with the e2e head: cased, punctuated text; the language is chosen inside the graph.
+    Model {
+        id: GIGAAM_ID,
+        repo: "mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8",
+        rev: "9a5fe011966fc4a9292e800bd00522a9ebb75de0",
+        files: &[
+            parakeet_file(
+                GIGAAM_FILES[0],
+                777_709_751,
+                "bc67832ad5d1a8ede9950e91227c6545bdea9d9f8fb3b1590280e8a674fdd912",
+            ),
+            parakeet_file(
+                GIGAAM_FILES[1],
+                8_442_683,
+                "0aa0e1987a497ba6c4350728128045bf1938470a61b182531bd6292b528226a7",
+            ),
+            parakeet_file(
+                GIGAAM_FILES[2],
+                6_895_150,
+                "e752fc91d782eccec993ce1e9fc8b3edc100cc3c0e0a1e796189ac6122fc4234",
+            ),
+            parakeet_file(
+                GIGAAM_FILES[3],
+                40_401,
+                "0d6873073f5ba056dcd2ecd57654f27ff84c2474c7b399b6d39a9dfecdf533f1",
+            ),
+        ],
+    },
     Model {
         id: PARAKEET_ULTRA_ID,
         repo: "mldecode/parakeet-ultra-onnx-int8",
@@ -259,6 +322,35 @@ static MODELS: &[Model] = &[
                 PARAKEET_FILES[3],
                 93_939,
                 "d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d",
+            ),
+        ],
+    },
+    // TranscribePsy2 0.6B (Apache 2.0, qvac), a Parakeet TDT 0.6B v3 fine-tune, in a community
+    // sherpa-onnx INT8 conversion with the same file layout as Parakeet V3.
+    Model {
+        id: PARAKEET_PSY2_ID,
+        repo: "mujoosmanovic/sherpa-onnx-transcribepsy2-0.6b-int8",
+        rev: "baa9bdcd8521cbe1f3885c204c16646502872a74",
+        files: &[
+            parakeet_file(
+                PARAKEET_FILES[0],
+                652_282_342,
+                "9c151ac1f44186614aa364ecaabe2f17c8a0990768b45e19c14d9927cb9f1b42",
+            ),
+            parakeet_file(
+                PARAKEET_FILES[1],
+                11_851_674,
+                "88e64520b7532c838bddc4e16a988e802fe4f26fa010c33ed8e221c6f25eb576",
+            ),
+            parakeet_file(
+                PARAKEET_FILES[2],
+                6_361_717,
+                "caad1696d3048085b9d4fcd731204f7bd3fa9200b1d6c687629f4df266e39ada",
+            ),
+            parakeet_file(
+                PARAKEET_FILES[3],
+                94_018,
+                "7950792005582ef269b6aeead5753899b6f87d40b006abdc7729141325fe9927",
             ),
         ],
     },
@@ -366,8 +458,12 @@ pub fn editor(id: &str) -> bool {
     id.starts_with("edit-") && find_model(id).is_some()
 }
 
+pub fn translator(id: &str) -> bool {
+    id.starts_with("translategemma-") && find_model(id).is_some()
+}
+
 pub fn is_known(id: &str) -> bool {
-    !id.starts_with("edit-") && find_model(id).is_some()
+    !id.starts_with("edit-") && !translator(id) && find_model(id).is_some()
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -383,6 +479,8 @@ pub struct ModelStore {
     root: PathBuf,
     jobs: Arc<Mutex<HashMap<&'static str, watch::Sender<bool>>>>,
     verified: Arc<Mutex<VerificationCache>>,
+    // The tray, startup and settings can request the same large files concurrently.
+    checks: Arc<Mutex<HashMap<&'static str, Arc<Mutex<()>>>>>,
 }
 
 impl ModelStore {
@@ -391,36 +489,69 @@ impl ModelStore {
             root,
             jobs: Arc::default(),
             verified: Arc::default(),
+            checks: Arc::default(),
         }
     }
 
     #[cfg(feature = "desktop")]
     pub(crate) fn editor_path(&self, id: &str) -> Option<PathBuf> {
-        editor(id).then(|| self.root.join(id).join("editor.gguf"))
+        if translator(id) {
+            Some(self.root.join(id).join("model.gguf"))
+        } else {
+            editor(id).then(|| self.root.join(id).join("editor.gguf"))
+        }
     }
     #[cfg(feature = "desktop")]
     pub(crate) fn installed_speech(&self) -> Vec<&'static str> {
-        MODELS
-            .iter()
-            .filter(|m| is_known(m.id) && self.installed(m, || Ok(())))
-            .map(|m| m.id)
-            .collect()
+        // Bound startup disk traffic to two readers. The foreground catalog can
+        // reuse their checks through the existing per-model lock.
+        let scan = |offset| {
+            MODELS.iter().filter(|m| is_known(m.id)).skip(offset).step_by(2)
+                .for_each(|m| { self.is_installed(m.id); });
+        };
+        thread::scope(|scope| {
+            let other = scope.spawn(|| scan(1));
+            scan(0);
+            other.join().unwrap();
+        });
+        MODELS.iter().filter(|m| is_known(m.id) && self.is_verified(m.id))
+            .map(|m| m.id).collect()
     }
 
-    pub fn list(&self) -> Vec<ModelInfo> {
+    pub fn list(&self, editing: Option<bool>) -> Vec<ModelInfo> {
+        self.catalog(editing, false)
+    }
+
+    pub fn catalog(&self, editing: Option<bool>, preview: bool) -> Vec<ModelInfo> {
+        self.filtered_catalog(editing, preview, false)
+    }
+
+    pub fn filtered_catalog(&self, editing: Option<bool>, preview: bool, translating: bool) -> Vec<ModelInfo> {
         MODELS
             .iter()
+            .filter(|model| translator(model.id) == translating)
+            .filter(|model| translating || editing.is_none_or(|editing| editor(model.id) == editing))
             .map(|model| {
-                let installed = self.installed(model, || Ok(()));
+                let (installed, checking) = if preview {
+                    let result = self.checked(model);
+                    (result.is_ok(), result == Err("model_checking"))
+                } else {
+                    (self.installed(model, || Ok(())), false)
+                };
                 let downloading = self.jobs.lock().unwrap().contains_key(model.id);
                 ModelInfo {
                     id: model.id,
                     size_bytes: model.size_bytes(),
                     installed,
+                    checking,
                     downloading,
                     recommended: matches!(
                         model.id,
-                        "large-v3-turbo" | PARAKEET_ULTRA_ID | "ribbon-1"
+                        "large-v3-turbo"
+                            | PARAKEET_ULTRA_ID
+                            | PARAKEET_PSY2_ID
+                            | "ribbon-1"
+                            | GIGAAM_ID
                     ),
                 }
             })
@@ -432,17 +563,21 @@ impl ModelStore {
     }
 
     pub fn is_verified(&self, id: &str) -> bool {
-        let Some(model) = find_model(id) else {
-            return false;
-        };
-        let Some(stamps) = model_stamps(&self.root.join(id), model) else {
-            return false;
-        };
-        self.verified
-            .lock()
-            .unwrap()
-            .get(id)
-            .is_some_and(|(cached, valid)| *valid && *cached == stamps)
+        self.readiness(id).is_ok()
+    }
+
+    pub(crate) fn readiness(&self, id: &str) -> ModelResult<()> {
+        self.checked(find_model(id).ok_or("model_missing")?)
+    }
+
+    fn checked(&self, model: &Model) -> ModelResult<()> {
+        let stamps = model_stamps(&self.root.join(model.id), model).ok_or("model_missing")?;
+        match self.verified.lock().unwrap().get(model.id) {
+            Some((cached, valid)) if *cached == stamps => {
+                if *valid { Ok(()) } else { Err(CHECKSUM_MISMATCH) }
+            }
+            _ => Err("model_checking"),
+        }
     }
 
     #[cfg(target_os = "macos")]
@@ -530,6 +665,12 @@ impl ModelStore {
     }
 
     fn installed(&self, model: &Model, check: impl Fn() -> ModelResult<()>) -> bool {
+        // Wait only on the same model. Re-read file stamps after the previous check.
+        let gate = self.checks.lock().unwrap().entry(model.id).or_default().clone();
+        let _guard = gate.lock().unwrap();
+        if check().is_err() {
+            return false;
+        }
         let directory = self.root.join(model.id);
         let Some(stamps) = model_stamps(&directory, model) else {
             self.verified.lock().unwrap().remove(model.id);
@@ -697,6 +838,14 @@ async fn download_files(
         total: model.size_bytes(),
         emitted_at: None,
     };
+    // A verified copy another app already keeps is linked instead of downloaded again.
+    let reused = reuse_copies(model.files, &other_app_roots(), staging, || {
+        check_cancelled(cancel)
+    })?;
+    if reused.len() == model.files.len() {
+        progress.emit(progress.total);
+        return model_stamps(staging, model).ok_or(DOWNLOAD_FAILED);
+    }
     let assets = if model.id == "ribbon-1" {
         std::slice::from_ref(&RIBBON_ARCHIVE)
     } else {
@@ -704,6 +853,10 @@ async fn download_files(
     };
     let mut completed = 0;
     for asset in assets {
+        if reused.contains(&asset.name) {
+            completed += asset.size;
+            continue;
+        }
         let url = format!(
             "https://huggingface.co/{}/resolve/{}/{}",
             model.repo, model.rev, asset.source_name
@@ -724,6 +877,77 @@ async fn download_files(
         extract_ribbon(model, staging, cancel)?;
     }
     model_stamps(staging, model).ok_or(DOWNLOAD_FAILED)
+}
+
+/// Folders where other dictation apps keep the same model files (OpenWhispr's cache).
+fn other_app_roots() -> Vec<PathBuf> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    home.map(|home| vec![PathBuf::from(home).join(".cache").join("openwhispr")])
+        .unwrap_or_default()
+}
+
+fn files_of_size(root: &Path, size: u64, depth: usize, found: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if is_link(&meta) {
+            continue;
+        }
+        if meta.is_dir() && depth > 0 {
+            files_of_size(&path, size, depth - 1, found);
+        } else if meta.is_file() && meta.len() == size {
+            found.push(path);
+        }
+    }
+}
+
+/// Hard-links each asset that already exists under `roots` with the catalog size and SHA-256
+/// into `staging`. A hard link is the same file under a second name: no second copy on disk,
+/// and either app deleting its own name leaves the other working. A copy on another volume
+/// cannot be linked and is downloaded as before. Returns the linked asset names.
+fn reuse_copies(
+    assets: &'static [ModelFile],
+    roots: &[PathBuf],
+    staging: &Path,
+    mut check: impl FnMut() -> ModelResult<()>,
+) -> ModelResult<Vec<&'static str>> {
+    let mut linked = Vec::new();
+    for asset in assets {
+        let mut found = Vec::new();
+        for root in roots {
+            files_of_size(root, asset.size, 3, &mut found);
+        }
+        for path in found {
+            let Ok(mut file) = File::open(&path) else {
+                continue;
+            };
+            let hash = match hash_prefix(&mut file, asset.size, &mut check) {
+                Ok(hash) => hash,
+                Err(CANCELLED) => return Err(CANCELLED),
+                Err(_) => continue,
+            };
+            drop(file);
+            if !matches_sha256(hash, asset.sha256) {
+                continue;
+            }
+            let dest = staging.join(asset.name);
+            if let Ok(meta) = fs::symlink_metadata(&dest) {
+                if !meta.is_file() || is_link(&meta) || fs::remove_file(&dest).is_err() {
+                    continue;
+                }
+            }
+            if fs::hard_link(&path, &dest).is_ok() {
+                linked.push(asset.name);
+                break;
+            }
+        }
+    }
+    Ok(linked)
 }
 
 // Extract only the fixed filenames from the authenticated archive.
@@ -1033,6 +1257,54 @@ fn remove_directory(path: &Path) -> ModelResult<()> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn gigaam_is_a_pinned_automatic_language_model() {
+        let model = find_model(GIGAAM_ID).unwrap();
+        assert!(is_known(GIGAAM_ID));
+        let names: Vec<_> = model.files.iter().map(|f| f.name).collect();
+        assert_eq!(names, GIGAAM_FILES);
+        assert_eq!(model.rev.len(), 40);
+        assert!(crate::engines::automatic_language(GIGAAM_ID));
+        assert!(crate::engines::automatic_language("ribbon-1"));
+        assert!(!crate::engines::automatic_language("large-v3-turbo"));
+    }
+
+    #[test]
+    fn verified_copy_from_another_app_is_linked_instead_of_downloaded() {
+        static ASSETS: [ModelFile; 1] = [ModelFile {
+            source_name: "other-name.gguf",
+            name: "editor.gguf",
+            size: 3,
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        }];
+        let other = tempfile::tempdir().unwrap();
+        let nested = other.path().join("models");
+        fs::create_dir_all(&nested).unwrap();
+        // Same size, wrong bytes: never linked.
+        fs::write(other.path().join("decoy.bin"), b"abd").unwrap();
+        fs::write(nested.join("other-name.gguf"), b"abc").unwrap();
+        let staging = tempfile::tempdir().unwrap();
+        fs::write(staging.path().join("editor.gguf"), b"a").unwrap();
+
+        let linked =
+            reuse_copies(&ASSETS, &[other.path().to_path_buf()], staging.path(), || Ok(())).unwrap();
+        assert_eq!(linked, ["editor.gguf"]);
+        assert_eq!(fs::read(staging.path().join("editor.gguf")).unwrap(), b"abc");
+        // Deleting Aerra's name leaves the other app's file in place.
+        fs::remove_file(staging.path().join("editor.gguf")).unwrap();
+        assert_eq!(fs::read(nested.join("other-name.gguf")).unwrap(), b"abc");
+
+        fs::remove_file(nested.join("other-name.gguf")).unwrap();
+        let linked =
+            reuse_copies(&ASSETS, &[other.path().to_path_buf()], staging.path(), || Ok(())).unwrap();
+        assert!(linked.is_empty());
+        assert!(!staging.path().join("editor.gguf").exists());
+        assert_eq!(
+            reuse_copies(&ASSETS, &[other.path().to_path_buf()], staging.path(), || Err(CANCELLED)),
+            Err(CANCELLED)
+        );
+    }
     use super::*;
     use std::sync::{mpsc, Barrier};
 
@@ -1095,17 +1367,87 @@ mod tests {
     };
 
     #[test]
-    fn turbo_ultra_and_ribbon_are_recommended() {
+    fn preview_never_claims_unverified_files_are_installed() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().to_owned());
+        let model = find_model("tiny").unwrap();
+        let dir = root.path().join(model.id);
+        fs::create_dir(&dir).unwrap();
+        for asset in model.files {
+            File::create(dir.join(asset.name)).unwrap().set_len(asset.size).unwrap();
+        }
+        let preview = || store.catalog(Some(false), true).into_iter().find(|m| m.id == model.id).unwrap();
+        assert!(preview().checking && !preview().installed);
+        assert!(store.verified.lock().unwrap().is_empty());
+        assert!(!store.is_installed(model.id));
+        assert!(!preview().checking && !preview().installed);
+    }
+
+    #[test]
+    fn model_family_filter_partitions_the_catalog_before_verification() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().to_path_buf());
+        let speech = store.list(Some(false));
+        let editing = store.list(Some(true));
+        assert!(!speech.is_empty() && speech.iter().all(|m| is_known(m.id)));
+        assert!(!editing.is_empty() && editing.iter().all(|m| editor(m.id)));
+        assert_eq!(speech.len() + editing.len(), store.list(None).len());
+        let local = store.filtered_catalog(None, true, true);
+        assert_eq!(local.len(), 3);
+        assert!(local.iter().all(|m| translator(m.id) && !is_known(m.id) && !editor(m.id)));
+        assert_eq!(MODELS.len(), local.len() + store.list(None).len());
+    }
+
+    #[test]
+    fn turbo_ultra_psy2_ribbon_and_gigaam_are_recommended() {
         let root = tempfile::tempdir().unwrap();
         let store = ModelStore::new(root.path().to_path_buf());
         let mut ids: Vec<_> = store
-            .list()
+            .list(None)
             .into_iter()
             .filter(|model| model.recommended)
             .map(|model| model.id)
             .collect();
         ids.sort_unstable();
-        assert_eq!(ids, ["large-v3-turbo", PARAKEET_ULTRA_ID, "ribbon-1"]);
+        let mut want = [
+            "large-v3-turbo",
+            PARAKEET_ULTRA_ID,
+            PARAKEET_PSY2_ID,
+            "ribbon-1",
+            GIGAAM_ID,
+        ];
+        want.sort_unstable();
+        assert_eq!(ids, want);
+    }
+
+    #[test]
+    fn concurrent_checks_share_one_checksum_pass() {
+        use std::sync::{atomic::{AtomicUsize, Ordering}, Barrier};
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().to_path_buf());
+        let installed = root.path().join("base");
+        fs::create_dir(&installed).unwrap();
+        for name in ["encoder", "tokens"] {
+            fs::write(installed.join(name), b"abc").unwrap();
+        }
+        let start = Barrier::new(4);
+        let readers = AtomicUsize::new(0);
+        thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    start.wait();
+                    let checks = AtomicUsize::new(0);
+                    assert!(store.installed(&TEST_MODEL, || {
+                        checks.fetch_add(1, Ordering::Relaxed);
+                        Ok(())
+                    }));
+                    if checks.load(Ordering::Relaxed) > 1 {
+                        readers.fetch_add(1, Ordering::Relaxed);
+                    }
+                });
+            }
+        });
+        assert_eq!(readers.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -1116,8 +1458,11 @@ mod tests {
         fs::create_dir(&installed).unwrap();
         fs::write(installed.join("encoder"), b"abc").unwrap();
         assert!(!store.installed(&TEST_MODEL, || Ok(())));
+        assert_eq!(store.checked(&TEST_MODEL), Err("model_missing"));
         fs::write(installed.join("tokens"), b"abd").unwrap();
+        assert_eq!(store.checked(&TEST_MODEL), Err("model_checking"));
         assert!(!store.installed(&TEST_MODEL, || Ok(())));
+        assert_eq!(store.checked(&TEST_MODEL), Err(CHECKSUM_MISMATCH));
         fs::remove_file(installed.join("tokens")).unwrap();
         assert!(!store.installed(&TEST_MODEL, || Ok(())));
         fs::write(installed.join("tokens"), b"abc").unwrap();

@@ -1,0 +1,16 @@
+{
+  "identifier": "captions",
+  "windows": ["captions"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-caption-status",
+    "allow-study-languages",
+    "allow-study-translate",
+    "allow-study-words",
+    "allow-speak-text",
+    "allow-speak-caption",
+    "allow-control-captions",
+    "allow-caption-layout"
+  ]
+}

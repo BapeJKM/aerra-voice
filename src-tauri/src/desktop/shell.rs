@@ -21,8 +21,39 @@ use windows_sys::Win32::{
 pub(super) const TRAY: &str = "aerra";
 const UI_ERROR: &str = "state_error";
 /// One WebView2 environment serves every window, so all windows pass the same arguments: wry's
-/// defaults plus autoplay, which lets the popup read a new translation aloud without a click.
-const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required";
+/// defaults plus autoplay and a shared renderer for same-site local windows.
+pub(super) const WEBVIEW_ARGS: &str = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --autoplay-policy=no-user-gesture-required --renderer-process-limit=2 --process-per-site";
+
+#[cfg(windows)]
+pub(super) fn create_captions(app: &App) -> tauri::Result<tauri::WebviewWindow> {
+    let ink = WebviewWindowBuilder::new(app, "caption-ink", WebviewUrl::App(PathBuf::from("caption-ink.html")))
+        .title("Aerra Voice subtitle text")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
+        .build()?;
+    ink.set_ignore_cursor_events(true)?;
+    WebviewWindowBuilder::new(app, "captions", WebviewUrl::App(PathBuf::from("captions.html")))
+        .title("Aerra Voice captions")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .resizable(false)
+        .focusable(false)
+        .focused(false)
+        .visible(false)
+        .additional_browser_args(WEBVIEW_ARGS)
+        .build()
+}
 
 pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Error>> {
     let main = WebviewWindowBuilder::new(app, "main", WebviewUrl::App(PathBuf::from("index.html")))
@@ -93,7 +124,7 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .additional_browser_args(WEBVIEW_ARGS)
         .build()?;
     // Quick translate: a small window the user types into, so unlike the popup it takes focus.
-    WebviewWindowBuilder::new(app, "quick", WebviewUrl::App(PathBuf::from("quick.html")))
+    let quick_window = WebviewWindowBuilder::new(app, "quick", WebviewUrl::App(PathBuf::from("quick.html")))
         .title("Aerra Voice quick translate")
         .inner_size(QUICK_WIDTH, QUICK_HEIGHT)
         .min_inner_size(460.0, 320.0)
@@ -101,11 +132,19 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .decorations(false)
         .transparent(true)
         .shadow(false)
-        .always_on_top(true)
+        // The focused editor must yield to Windows input and language surfaces.
+        .always_on_top(!cfg!(windows))
         .skip_taskbar(true)
         .visible(false)
         .additional_browser_args(WEBVIEW_ARGS)
         .build()?;
+    #[cfg(windows)]
+    {
+        quick_input::install(&quick_window)?;
+        create_captions(app)?;
+    }
+    #[cfg(not(windows))]
+    let _ = quick_window;
     let handle = app.handle();
     let menu = Menu::new(handle)?;
     let icon = app
@@ -435,17 +474,108 @@ pub fn show_bubble(app: &AppHandle, payload: serde_json::Value) {
 const QUICK_WIDTH: f64 = 520.0;
 const QUICK_HEIGHT: f64 = 340.0;
 
+#[cfg(windows)]
+mod quick_input {
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        UI::{
+            Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
+            WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND},
+        },
+    };
+
+    pub(super) fn install(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+        let hwnd = window.hwnd()?.0;
+        if unsafe { SetWindowSubclass(hwnd, Some(handle), 1, 0) } == 0 {
+            eprintln!("Quick window menu guard unavailable");
+        }
+        Ok(())
+    }
+
+    // Only the bare Alt menu command is meaningless in this frameless editor.
+    // Forward language changes, Alt+Space, Alt+F4 and every key event unchanged.
+    fn empty_menu(msg: u32, wp: WPARAM, lp: LPARAM) -> bool {
+        msg == WM_SYSCOMMAND && wp & 0xfff0 == SC_KEYMENU as usize && lp == 0
+    }
+
+    unsafe extern "system" fn handle(
+        hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize,
+    ) -> LRESULT {
+        if empty_menu(msg, wp, lp) {
+            return 0;
+        }
+        if msg == WM_NCDESTROY {
+            RemoveWindowSubclass(hwnd, Some(handle), id);
+        }
+        DefSubclassProc(hwnd, msg, wp, lp)
+    }
+
+    #[test]
+    fn windows_language_and_system_commands_pass_through() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::*;
+        assert!(empty_menu(WM_SYSCOMMAND, SC_KEYMENU as usize, 0));
+        assert!(!empty_menu(WM_SYSCOMMAND, SC_KEYMENU as usize, 32));
+        assert!(!empty_menu(WM_SYSCOMMAND, SC_CLOSE as usize, 0));
+        for msg in [WM_INPUTLANGCHANGE, WM_INPUTLANGCHANGEREQUEST, WM_SYSKEYDOWN, WM_SYSKEYUP] {
+            assert!(!empty_menu(msg, SC_KEYMENU as usize, 0));
+        }
+    }
+}
+
 /// Show the quick-translate window centred on the monitor with the cursor, focused for typing.
 pub fn show_quick(app: &AppHandle) {
+    open_saved(app, None);
+}
+
+pub fn open_saved(app: &AppHandle, item: Option<crate::history::Item>) {
+    open_quick(app, item, None);
+}
+
+pub fn open_selection(app: &AppHandle, item: crate::history::Item, source: usize) {
+    open_quick(app, Some(item), Some(source));
+}
+
+#[cfg(windows)]
+thread_local! {
+    static QUICK_SOURCE: std::cell::Cell<Option<(usize, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+#[cfg(windows)]
+fn source_pid(window: usize) -> u32 {
+    let mut pid = 0;
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(window as _, &mut pid) };
+    pid
+}
+
+fn dismiss_quick(app: &AppHandle, quick: &tauri::WebviewWindow) {
+    crate::translate::clear_parts();
+    let _ = app.emit_to("quick", "quick_hidden", ());
+    #[cfg(windows)]
+    if let Some((window, pid)) = QUICK_SOURCE.take() {
+        // Never undo Alt+Tab or a click into another application.
+        if pid != 0 && source_pid(window) == pid
+            && quick.hwnd().is_ok_and(|hwnd| crate::inject::foreground() == Some(hwnd.0 as usize))
+        {
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::SetForegroundWindow(window as _) };
+        }
+    }
+    let _ = quick.hide();
+}
+
+fn open_quick(app: &AppHandle, item: Option<crate::history::Item>, source: Option<usize>) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         let Some(quick) = app.get_webview_window("quick") else {
             return;
         };
-        if quick.is_visible().unwrap_or(false) {
+        // A temporary WebView blur must not make a rapid reopen toggle closed.
+        #[cfg(windows)]
+        let active = quick.hwnd().is_ok_and(|hwnd| crate::inject::foreground() == Some(hwnd.0 as usize));
+        #[cfg(not(windows))]
+        let active = true;
+        if item.is_none() && active && quick.is_visible().unwrap_or(false) {
             // The hotkey again closes it, like a toggle.
-            let _ = app.emit_to("quick", "quick_hidden", ());
-            let _ = quick.hide();
+            dismiss_quick(&app, &quick);
             return;
         }
         if let Some(monitor) = app
@@ -463,9 +593,20 @@ pub fn show_quick(app: &AppHandle) {
             let y = work.position.y + (work.size.height as i32 - h).max(0) / 3;
             let _ = quick.set_position(PhysicalPosition::new(x, y));
         }
+        let mut payload = serde_json::json!(item);
+        if let Some(window) = source {
+            // The user may have switched apps while the main thread was busy.
+            if crate::inject::foreground() != Some(window) {
+                return;
+            }
+            payload["from_selection"] = serde_json::json!(true);
+        }
+        #[cfg(windows)]
+        QUICK_SOURCE.set(source.map(|window| (window, source_pid(window))));
+        crate::translate::clear_parts();
         let _ = quick.show();
         let _ = quick.set_focus();
-        let _ = app.emit_to("quick", "quick_open", ());
+        private_event(&app, "quick", "quick_open", payload);
     });
 }
 
@@ -485,8 +626,7 @@ pub fn hide_quick(app: &AppHandle) {
     let app = app.clone();
     let _ = app.clone().run_on_main_thread(move || {
         if let Some(window) = app.get_webview_window("quick") {
-            let _ = app.emit_to("quick", "quick_hidden", ());
-            let _ = window.hide();
+            dismiss_quick(&app, &window);
         }
     });
 }

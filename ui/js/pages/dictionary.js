@@ -1,6 +1,9 @@
 // Dictionary (exact spellings) and snippets (spoken phrase -> inserted text). Both live in settings.
 
-import { t } from "../i18n.js";
+import { correctionsPanel } from "./corrections.js";
+import { studySpeaker } from "../captions/study.js";
+import { invoke, listen } from "../ipc.js";
+import { errorText, getLanguage, t } from "../i18n.js";
 import { h, iconButton } from "../dom.js";
 
 export function dictionaryPage(app) {
@@ -66,15 +69,92 @@ export function dictionaryPage(app) {
   renderTerms();
   renderSnips();
 
+  const examples = h("div.study-words");
+  const speaker = studySpeaker();
+  let cards = [], practice;
+  const review = h("button.btn.small.study-review",{type:"button",onclick:()=>{
+    const deck = cards.flatMap(row=>[row.example,...row.examples || []].map(example=>({row,example})));
+    if (!deck.length || practice) return;
+    let index = 0;
+    const voice = studySpeaker();
+    const modal = practice = h("dialog.model-setup.study-practice",{"aria-label":t("study_review")});
+    function render() {
+      voice.stop();
+      const {row,example} = deck[index];
+      const play = iconButton("speaker", t("quick_listen"),()=>voice.play(play,row.term,row.detected));
+      const answer = h("div.study-answer",{hidden:true,dir:"auto"},row.translation);
+      const next = h("button.btn.primary",{type:"button",onclick:()=>{
+        if (answer.hidden) {
+          answer.hidden=false;
+          next.textContent=t(index+1 === deck.length ? "cc_close" : "study_next");
+        } else if (++index===deck.length) modal.close();
+        else render();
+      }},t("study_reveal"));
+      modal.replaceChildren(h("div.cc-pophead",null,h("strong",null,t("study_review")+" · "+(index+1)+" / "+deck.length),
+        iconButton("x",t("cc_close"),()=>modal.close())),
+        h("p",{dir:"auto"},example),h("div.study-fields",null,play,h("strong",{dir:"auto"},row.term)),answer,
+        h("div.setup-actions",null,next));
+      if (modal.open) next.focus();
+    }
+    modal.onclose=()=>{voice.stop();modal.remove();practice=null;};
+    speaker.stop();
+    document.body.append(modal);
+    render();
+    modal.showModal();
+  }},t("study_review"));
+  const vocabulary = h("section.box.panel", {hidden:true},
+    h("div.panel-head",null,h("div.cc-pophead",null,h("h2",null,t("study_title")),review),h("p.hint",null,t("study_hint"))),examples);
+  let generation = 0;
+  async function refresh() {
+    const id = ++generation;
+    try {
+      const rows = await invoke("study_words",{action:"list"});
+      if (id !== generation) return;
+      if (cards.length && cards.length===rows.length && cards.every((c,i)=>c.id===rows[i].id
+          && c.saved_ms===rows[i].saved_ms && c.examples?.length===rows[i].examples?.length) && !vocabulary.hidden
+          && examples.children.length===rows.length) {
+        cards=rows;
+        examples.querySelectorAll(".study-count").forEach((el,i)=>el.textContent=t("study_count",{n:rows[i].count}));
+        return;
+      }
+      cards=rows;
+      if (practice) practice.close();
+      speaker.stop();
+      review.hidden=false;
+      vocabulary.hidden = !rows.length;
+      examples.replaceChildren(...rows.map(row => {
+        const play = iconButton("speaker", t("quick_listen"), () => speaker.play(play,row.term,row.detected));
+        const remove = iconButton("trash",t("delete")+" "+row.term,async () => {
+          remove.disabled = true;
+          try { await invoke("study_words",{action:"delete",id:row.id}); await refresh(); }
+          catch(e) { remove.disabled=false; app.toast?.(errorText(e)); }
+        },".danger");
+        return h("div.study-word",null,play,h("div",null,
+          h("strong",{dir:"auto"},row.term), " · ", h("span",{dir:"auto"},row.translation),
+          h("p.hint",{dir:"auto"},row.example),
+          row.examples?.length ? h("details",null,h("summary",null,t("study_more",{n:row.examples.length})),
+            row.examples.map(ex=>h("p.hint",{dir:"auto"},ex))) : null,
+          h("div.hint",null,h("span.study-count",null,t("study_count",{n:row.count})),
+            row.source && " · "+row.source,row.saved_ms && " · "+new Date(row.saved_ms).toLocaleDateString(getLanguage()))),remove);
+      }));
+    } catch (e) {
+      if (id === generation) { vocabulary.hidden=false; review.hidden=true; examples.textContent=errorText(e); }
+    }
+  }
+  const subscription = navigator.platform.startsWith("Mac") ? null : listen("study_changed",refresh);
+  subscription?.then(refresh);
+
   const el = h("div.page", null,
     h("div.page-head", null, h("h1", null, t("nav_dictionary"))),
+    vocabulary,
     h("div.split", null,
       h("section.box.panel", null,
         h("div.panel-head", null, h("h2", null, t("dict_title")), h("p.hint", null, t("dict_hint"))),
         termForm, chips),
       h("section.box.panel", null,
         h("div.panel-head", null, h("h2", null, t("snip_title")), h("p.hint", null, t("snip_hint"))),
-        snipForm, snips)));
+        snipForm, snips)),
+    correctionsPanel(app));
 
-  return { el };
+  return { el, dispose() { generation++; practice?.close(); speaker.stop(); subscription?.then(off => off()); } };
 }

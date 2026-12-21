@@ -23,7 +23,7 @@ function Get-VerifiedArchive($path, $url, $digest) {
 
 $archive = Join-Path $Cache 'sherpa.tar.bz2'
 Get-VerifiedArchive $archive 'https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-v2.0.4-cuda-12.x-cudnn-9.x-onnxruntime1.28.2-win-x64-cuda.tar.bz2' '86a80e72f1decb73cd287c811d95c9bacbd604c3957eefa51f53346484ec42e3'
-tar.exe -xf $archive -C $stage --strip-components 2 '*/lib/onnxruntime.dll' '*/lib/onnxruntime_providers_cuda.dll' '*/lib/onnxruntime_providers_shared.dll' '*/lib/sherpa-onnx-c-api.dll'
+tar.exe -xf $archive -C $stage --strip-components 2 '*/lib/onnxruntime.dll' '*/lib/onnxruntime_providers_cuda.dll' '*/lib/onnxruntime_providers_shared.dll'
 if ($LASTEXITCODE) {throw 'Failed to extract CUDA speech libraries.'}
 
 $hashes = @{
@@ -45,9 +45,11 @@ foreach ($key in $hashes.Keys) {
     tar.exe -xf $wheel -C $stage '*.dist-info/licenses/*'
     if ($LASTEXITCODE) {throw "Missing license for $name"}
 }
+Copy-Item -LiteralPath $Worker -Destination (Join-Path $stage 'aerra-voice-cpu.exe')
+# The app's patched speech DLL also serves CUDA (see sherpa/README.md).
+Copy-Item -LiteralPath (Join-Path $AppDirectory 'sherpa-onnx-c-api.dll') -Destination $stage
 foreach($file in 'cudnn64_9.dll','cublas64_12.dll','cublasLt64_12.dll','cudart64_12.dll','onnxruntime_providers_cuda.dll','sherpa-onnx-c-api.dll') {
     if (!(Test-Path -LiteralPath (Join-Path $stage $file))) { throw "Missing library: $file" }
 }
-Copy-Item -LiteralPath $Worker -Destination (Join-Path $stage 'aerra-voice-cpu.exe')
 Rename-Item -LiteralPath $stage -NewName 'cuda'
 Write-Output 'CUDA installed. Restart Aerra Voice to activate it.'

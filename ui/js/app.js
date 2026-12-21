@@ -5,6 +5,7 @@ import { t, setLanguage, getLanguage, errorText } from "./i18n.js";
 import { h, icon } from "./dom.js";
 import { isLong, startCountdown } from "./eta.js";
 import { noticeHotkeys } from "./hotkey-notice.js";
+import { setupCaptions } from "./captions/dialog.js";
 import { homePage } from "./pages/home.js";
 import { historyPage } from "./pages/history.js";
 import { dictionaryPage } from "./pages/dictionary.js";
@@ -34,6 +35,7 @@ export const app = {
   newVersion: /** @type {string|null} */ (null),
   /** True while the update downloads and the installer starts. */
   updating: false,
+  checkUpdate,
   /**
    * Save a settings patch. Updates run one after another; pass a function to build the patch from
    * the latest settings (lists such as the dictionary). Returns the new settings, or null on
@@ -108,6 +110,11 @@ async function start() {
     if (error_key) toast(t(error_key), "error");
     app.emit("state", state);
   });
+  // Downloads continue across routes. The setup dialog reports its own failures.
+  events.on("model_failed", ({ error_key }) => {
+    if (error_key !== "cancelled" && !document.querySelector(".model-setup[open]")) toast(t(error_key), "error");
+  });
+  events.on("history_expired", () => app.emit("history_expired"));
   events.on("dictation_done", ({ item }) => app.emit("dictation", item));
   events.on("notify", ({ level, key, params }) => toast(t(key, params), level));
 
@@ -131,22 +138,32 @@ async function start() {
   window.addEventListener("hashchange", () => route());
   window.addEventListener("unhandledrejection", (e) => { e.preventDefault(); toastError(e.reason); });
   route();
+  if (document.querySelector("[data-native-captions]") && (isMock || navigator.userAgent.includes("Windows"))) {
+    setupCaptions(app).catch(toastError);
+  }
   if (app.settings.setup_complete === false) setupModels(app).catch(app.toastError);
-  setTimeout(checkUpdate, UPDATE_FIRST_CHECK_MS);
-  setInterval(checkUpdate, UPDATE_CHECK_EVERY_MS);
+  setTimeout(backgroundCheck, UPDATE_FIRST_CHECK_MS);
+  setInterval(backgroundCheck, UPDATE_CHECK_EVERY_MS);
 }
 
 const UPDATE_FIRST_CHECK_MS = 20_000;
 const UPDATE_CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 
-/** Quiet background check. Builds without update signing answer update_unavailable: no notice. */
-async function checkUpdate() {
-  if (app.updating) return;
-  try {
-    const r = await invoke("check_update");
-    const version = r.available ? r.version : null;
-    if (version !== app.newVersion) { app.newVersion = version; app.emit("update"); }
-  } catch { /* offline or unsigned build: the Settings button still reports it */ }
+// Manual and scheduled checks share one request so an older reply cannot win.
+let checking;
+function checkUpdate() {
+  if (!checking) {
+    checking = invoke("check_update").then(r => {
+      app.newVersion = r.available ? r.version : null;
+      app.emit("updateChecked");
+      app.emit("update");
+    }).finally(() => { checking = null; });
+  }
+  return checking;
+}
+
+function backgroundCheck() {
+  if (!app.updating) checkUpdate().catch(() => {});
 }
 
 function applyLook() {
@@ -190,7 +207,7 @@ function route(force = false) {
     return;
   }
   const page = Object.hasOwn(pages, name) ? name : "home";
-  if (page === current.name && !force) {
+  if (page === current.name && !force && page !== "settings") {
     if (sub) document.getElementById(sub)?.scrollIntoView({ behavior: "smooth" });
     return;
   }
@@ -200,7 +217,7 @@ function route(force = false) {
   main.replaceChildren(result.el);
   current = { name: page, dispose: result.dispose || (() => {}) };
   markNav();
-  if (sub) requestAnimationFrame(() => document.getElementById(sub)?.scrollIntoView());
+  if (sub && page !== "settings") requestAnimationFrame(() => document.getElementById(sub)?.scrollIntoView());
   else window.scrollTo(0, 0);
 }
 

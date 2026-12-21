@@ -163,3 +163,42 @@ fn editor_prompt_persists_and_resets_without_losing_basic_cleanup_preference() {
         assert!(restored.get().ai_cleanup.prompt.is_none());
     }
 }
+
+#[test]
+fn reasoning_picks_are_kept_per_custom_model_and_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    let saved = store
+        .update(json!({"translate": {"reasoning": {"google/gemini-x": "high"}}}))
+        .unwrap();
+    assert_eq!(saved.translate.reasoning["google/gemini-x"], "high");
+    // Back to the model's own setting: the deep patch cannot remove a key, so it stores "default".
+    let back = store
+        .update(json!({"translate": {"reasoning": {"google/gemini-x": "default"}}}))
+        .unwrap();
+    assert_eq!(back.translate.reasoning["google/gemini-x"], "default");
+    let saved = store
+        .update(json!({"translate": {"reasoning": {"google/gemini-x": "high"}}}))
+        .unwrap();
+    assert!(store.update(json!({"translate": {"reasoning": {"google/gemini-x": "turbo"}}})).is_err());
+    assert!(store.update(json!({"translate": {"reasoning": {"not a model": "low"}}})).is_err());
+    assert_eq!(store.get(), &saved);
+}
+
+#[test]
+fn live_translation_is_off_by_default_and_its_delay_is_checked() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(dir.path(), None, |_, _| unreachable!()).unwrap();
+    assert!(!store.get().translate.live);
+    assert_eq!(store.get().translate.live_delay_ms, 800);
+    assert!(store.get().translate.ipa, "IPA is on by default, as on the site");
+    let saved = store
+        .update(json!({"translate": {"live": true, "live_delay_ms": 1500}}))
+        .unwrap();
+    assert!(saved.translate.live);
+    assert_eq!(saved.translate.live_delay_ms, 1500);
+    for bad in [100, 4100, 850] {
+        assert!(store.update(json!({"translate": {"live_delay_ms": bad}})).is_err(), "{bad}");
+    }
+    assert_eq!(store.get(), &saved);
+}

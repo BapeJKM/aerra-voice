@@ -12,6 +12,7 @@ const translationActions = [
 ];
 
 function keysFor(settings, field) {
+  if (typeof field === "number") return settings.translate.prompts[field]?.keys;
   if (field === "dictation") return settings.hotkey.keys;
   if (field === "lock") return [settings.hotkey.lock_key];
   if (field === "dictate_hotkey") return settings.translate.dictate_hotkey?.keys;
@@ -29,6 +30,11 @@ function conflict(settings, field, keys) {
     const combo = keysFor(settings, other);
     if (other !== field && combo && (subset(keys, combo) || subset(combo, keys))) {
       return t("key_conflict", {action:t(label)});
+    }
+  }
+  for (const [i, prompt] of (settings.translate.prompts ?? []).entries()) {
+    if (i !== field && prompt.keys && (subset(keys, prompt.keys) || subset(prompt.keys, keys))) {
+      return t("key_conflict", {action:prompt.name});
     }
   }
   return "";
@@ -49,13 +55,17 @@ export function hotkeysPage(app) {
   const lifetime = new AbortController();
   const dictation = h("div.box");
   const translation = h("div.box");
+  const prompts = h("div.box.prompt-list");
   const group = (title, box) => h("section.section", null, h("h2", null, title), box);
   const el = h("div.page.hotkeys", null,
     h("div.page-head", null, h("h1", null, t("nav_hotkeys"))),
-    group(t("dictation_group"), dictation), group(t("s_translate"), translation));
+    group(t("dictation_group"), dictation), group(t("s_translate"), translation), navigator.userAgent.includes("Windows") && group(t("prompt_group"), prompts));
 
   function assign(field, keys) {
     return app.update(s => {
+      if (typeof field === "number") {
+        return {translate:{prompts:s.translate.prompts.map((p,i) => i === field ? {...p,keys} : p)}};
+      }
       if (field === "dictation") return {hotkey:{keys}};
       if (field === "lock") return {hotkey:{lock_key:keys[0]}};
       const value = field === "dictate_hotkey" && keys
@@ -78,15 +88,49 @@ export function hotkeysPage(app) {
   }
 
   function binding(field, label, hint, optional = false) {
-    const title = t(label);
+    const title = typeof field === "number" ? label : t(label);
     const keys = keysFor(app.settings, field);
     const button = (text, onclick) => h("button.btn.small", {
       type:"button", "aria-label":text + " · " + title, onclick,
     }, text);
-    const change = button(t(keys ? "hotkey_change" : "assign_key"), () => edit(field, title));
+    const change = button(t(keys ? (typeof field === "number" ? "action_keys" : "hotkey_change") : "assign_key"), () => edit(field, title));
     change.dataset.binding = field;
     return row(title, hint, keys ? keycaps(keys.map(keyLabel).join(" + ")) : h("span.muted", null, t("tr_off")),
       change, optional && keys ? button(t("tr_turn_off"), () => assign(field, null)) : null);
+  }
+
+  function editPrompt(index) {
+    const current = app.settings.translate.prompts ?? [];
+    const item = current[index];
+    const dialog = h("dialog.model-setup.prompt-editor.prompt-action", {"aria-label":t("prompt_group")});
+    const name = h("input.input", {value:item?.name ?? "", maxlength:60, placeholder:t("action_name"), "aria-label":t("action_name")});
+    const instruction = h("textarea.input", {value:item?.instruction ?? "", maxlength:3000,
+      placeholder:t("action_instruction"), "aria-label":t("action_instruction")});
+    const cancel = h("button.btn", {onclick:()=>dialog.close()}, t("cancel"));
+    const save = h("button.btn.primary", {onclick:()=>commit(false)}, t("save"));
+    const remove = item && h("button.btn", {onclick:() => {
+      if (remove.dataset.confirm) return commit(true);
+      remove.dataset.confirm = "1";
+      remove.textContent = t("action_remove");
+    }}, t("delete"));
+    const validate = () => { save.disabled = !name.value.trim() || !instruction.value.trim(); };
+    async function commit(deleting) {
+      save.disabled = true;
+      if (remove) remove.disabled = true;
+      const next = [...current];
+      if (deleting) next.splice(index, 1);
+      else next[index] = {name:name.value.trim(),instruction:instruction.value.trim(),keys:item?.keys ?? null};
+      if (await app.update({translate:{prompts:next}})) dialog.close();
+      else { validate(); if (remove) remove.disabled = false; }
+    }
+    dialog.oninput = validate;
+    dialog.onclose = () => dialog.remove();
+    lifetime.signal.addEventListener("abort", () => dialog.close(), {once:true});
+    dialog.append(h("h1", null, t("prompt_group")), h("p", null, t("action_help")), name, instruction,
+      h("div.setup-actions", null, remove, cancel, save));
+    document.body.append(dialog);
+    validate();
+    dialog.showModal();
   }
 
   function render() {
@@ -100,6 +144,17 @@ export function hotkeysPage(app) {
     if (translate.dictate_hotkey) rows.push(modeRow(t("tr_dictate_mode"), translate.dictate_hotkey.mode,
       mode => app.update({translate:{dictate_hotkey:{mode}}})));
     translation.replaceChildren(...rows);
+    const list = translate.prompts ?? [];
+    const provider = app.settings.ai_cleanup.local_model ? t("engine_local") : "OpenRouter";
+    prompts.replaceChildren(row(t("action_source", {v:provider}), t("action_hint"),
+      h("button.btn.small", {disabled:list.length >= 32, onclick:()=>editPrompt(list.length)}, t("action_add"))),
+      ...list.map((p,i) => {
+        const entry = binding(i, p.name, null, true);
+        entry.querySelector(".row-control").append(h("button.btn.small", {
+          "aria-label":t("prompt_edit")+" · "+p.name, onclick:()=>editPrompt(i),
+        }, t("action_edit")));
+        return entry;
+      }));
   }
 
   render();

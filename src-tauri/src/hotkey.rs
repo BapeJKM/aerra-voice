@@ -23,6 +23,7 @@ pub enum Action {
     NextLanguage,
     /// Opens the quick-translate window.
     QuickTranslate,
+    Prompt(usize),
 }
 
 /// The translate-mode bindings next to the dictation hotkey.
@@ -33,6 +34,7 @@ enum Extra {
     Show,
     Next,
     Quick,
+    Prompt(usize),
 }
 
 fn special_keys() -> &'static [(u32, &'static str, &'static str)] {
@@ -339,10 +341,23 @@ mod platform_hook {
                         let _ = ready.send(Err(io::Error::last_os_error()));
                         return;
                     }
+                    #[cfg(feature = "desktop")]
+                    let mouse = SetWindowsHookExW(
+                        windows_sys::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL,
+                        Some(cancel_on_click), GetModuleHandleW(null_mut()), 0,
+                    );
+                    #[cfg(feature = "desktop")]
+                    crate::desktop::navigation::available(!mouse.is_null());
                     let _ = ready.send(Ok(GetCurrentThreadId()));
                     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
                         if msg.message == CONTROL_MESSAGE {
                             for command in rx.try_iter() {
+                                #[cfg(feature = "desktop")]
+                                if let Control::ConfigureTranslate(settings) = &command {
+                                    // Without click cancellation a delayed correction could edit
+                                    // an unrelated line after the user moved the caret.
+                                    crate::desktop::layout::configure(settings.layout_fix && !mouse.is_null());
+                                }
                                 if matches!(command, Control::BeginTyping) {
                                     let modifiers = HOOK.with_borrow(|slot| {
                                         slot.as_ref()
@@ -369,6 +384,12 @@ mod platform_hook {
                                 });
                             }
                         }
+                    }
+                    #[cfg(feature = "desktop")]
+                    crate::desktop::navigation::available(false);
+                    #[cfg(feature = "desktop")]
+                    if !mouse.is_null() {
+                        UnhookWindowsHookEx(mouse);
                     }
                     UnhookWindowsHookEx(native);
                 }
@@ -475,6 +496,12 @@ mod platform_hook {
             let mut list = Vec::new();
             if let Some(h) = &t.dictate_hotkey {
                 list.push((Extra::Dictate, combo(Extra::Dictate, h.mode, &h.keys)));
+            }
+            for (index, prompt) in t.prompts.iter().enumerate() {
+                if let Some(keys) = &prompt.keys {
+                    let extra = Extra::Prompt(index);
+                    list.push((extra, combo(extra, HotkeyMode::Toggle, keys)));
+                }
             }
             for (extra, keys) in [
                 (Extra::Text, &t.text_keys),
@@ -736,6 +763,7 @@ mod platform_hook {
                         (Extra::Dictate, Some(Action::Press)) => Some(Action::TranslatePress),
                         (Extra::Dictate, Some(Action::Toggle)) => Some(Action::TranslateToggle),
                         (Extra::Dictate, Some(Action::Release)) => Some(Action::Release),
+                        (Extra::Prompt(index), Some(Action::Toggle)) => Some(Action::Prompt(index)),
                         (Extra::Text, Some(Action::Toggle)) => Some(Action::TranslateText),
                         (Extra::Show, Some(Action::Toggle)) => Some(Action::ShowTranslation),
                         (Extra::Next, Some(Action::Toggle)) => Some(Action::NextLanguage),
@@ -783,6 +811,36 @@ mod platform_hook {
         };
         hook.set_translate(&legacy_translate());
         (hook, events)
+    }
+
+    #[test]
+    fn windows_layout_shortcuts_pass_after_quick_translate() {
+        let (mut hook, events) = translate_hook();
+        hook.keys = KeyState::new(&Hotkey {
+            lock_key: "space".into(),
+            mode: HotkeyMode::Ptt,
+            keys: vec!["ctrl_l".into(), "win_l".into()],
+        });
+        let mut t = crate::settings::Translate::default();
+        t.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        hook.set_translate(&t);
+        for release in [[0xa0, 0xa2], [0xa2, 0xa0]] {
+            for key in [0xa2, 0xa0, 0x54] {
+                assert_eq!(hook.event(key, true).suppress, key == 0x54);
+            }
+            assert!(hook.event(0x54, false).suppress);
+            for key in release {
+                assert!(!hook.event(key, false).suppress);
+            }
+            assert_eq!(events.try_recv(), Ok(Action::QuickTranslate));
+            for (a, b) in [(0xa4, 0xa0), (0xa0, 0xa4), (0xa4, 0xa1), (0x5b, 0x20), (0xa2, 0xa0)] {
+                for (key, down) in [(a,true), (b,true), (a,false), (b,false)] {
+                    let d = hook.event(key, down);
+                    assert!(!d.suppress && !d.mask_menu);
+                }
+            }
+            assert!(events.try_iter().next().is_none());
+        }
     }
 
     #[test]
@@ -1260,6 +1318,28 @@ mod platform_hook {
         }
     }
 
+    // Button presses invalidate pending edits. Resolve only the destination window.
+    // Never retain coordinates, intercept clicks or inspect fields on this thread.
+    #[cfg(all(windows, feature = "desktop"))]
+    unsafe extern "system" fn cancel_on_click(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
+        };
+        if code == 0 && matches!(message as u32, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
+            crate::desktop::layout::cancel();
+            use windows_sys::Win32::UI::WindowsAndMessaging::{WindowFromPoint, GetAncestor, GA_ROOT, MSLLHOOKSTRUCT};
+            if message as u32 == WM_LBUTTONDOWN {
+                let point = unsafe { (*(data as *const MSLLHOOKSTRUCT)).pt };
+                crate::desktop::caption_window::ink::press(point.x, point.y);
+            }
+            if crate::desktop::navigation::active() {
+                let root = unsafe { GetAncestor(WindowFromPoint((*(data as *const MSLLHOOKSTRUCT)).pt), GA_ROOT) };
+                crate::desktop::navigation::interrupt(root as usize);
+            }
+        }
+        unsafe { CallNextHookEx(null_mut(), code, message, data) }
+    }
+
     #[cfg(windows)]
     unsafe extern "system" fn callback(code: i32, message: WPARAM, data: LPARAM) -> LRESULT {
         if code == 0 {
@@ -1297,7 +1377,28 @@ mod platform_hook {
                                     (state as u16) & 0x8000 != 0
                                 });
                             }
-                            state.event(event.vkCode, down)
+                            let decision = state.event(event.vkCode, down);
+                            #[cfg(feature = "desktop")]
+                            if down && event.flags & LLKHF_INJECTED == 0 {
+                                let plain = !decision.suppress && state.capture.is_none() && !ALTGR_DOWN.get()
+                                    && !state.keys.down.iter().any(|key| modifier(key) && !matches!(*key, 0xa0 | 0xa1));
+                                let switch = event.vkCode == 0x09
+                                    && state.keys.down.iter().any(|key| matches!(*key, 0xa4 | 0xa5));
+                                if crate::desktop::navigation::active() && !decision.suppress && !modifier(&event.vkCode) && !switch {
+                                    let window = unsafe { GetForegroundWindow() } as usize;
+                                    if plain && matches!(event.vkCode, 0x20 | 0x30..=0x5a | 0x60..=0x6f | 0xba..=0xe2) {
+                                        crate::desktop::navigation::typed(window);
+                                    } else {
+                                        crate::desktop::navigation::interrupt(window);
+                                    }
+                                }
+                                crate::desktop::layout::input(
+                                    plain && event.vkCode == 0x20 && !state.keys.down.iter().any(modifier),
+                                    // Cyrillic letters also occupy US punctuation keys.
+                                    plain && matches!(event.vkCode, 0x41..=0x5a | 0xba | 0xbc | 0xbe | 0xc0 | 0xdb | 0xdd | 0xde),
+                                );
+                            }
+                            decision
                         })
                 });
                 if decision.mask_menu {

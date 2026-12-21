@@ -124,8 +124,13 @@ pub fn wait_for_modifiers_released(_: std::time::Duration) -> bool {
     true
 }
 
-pub fn copy_selection(_owner: usize, _select_all: bool, _cancelled: &AtomicBool) -> Result<Option<String>> {
+pub fn copy_selection(_owner: usize, _source: Option<usize>, _select_all: bool, _cancelled: &AtomicBool) -> Result<Option<String>> {
     Err("unsupported")
+}
+
+pub fn copy_selection_checked(owner: usize, source: Option<usize>, select_all: Option<&mut bool>,
+    cancelled: &AtomicBool, _still_safe: &dyn Fn() -> bool) -> Result<Option<String>> {
+    copy_selection(owner, source, select_all.is_some(), cancelled)
 }
 
 pub fn collapse_selection() {}

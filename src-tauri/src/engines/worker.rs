@@ -194,7 +194,7 @@ impl LocalWorker {
         settings: &Settings,
         cancelled: &AtomicBool,
         loading: &mut dyn FnMut(bool),
-    ) -> EngineResult<String> {
+    ) -> EngineResult<super::Transcript> {
         if cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
         }
@@ -209,9 +209,11 @@ impl LocalWorker {
         let request = Request {
             model: settings.local_model.clone(),
             language: settings.language.clone(),
-            dictionary: settings.dictionary.iter().take(32).cloned().collect(),
+            dictionary: settings.spelling(false).iter().take(32).cloned().collect(),
             samples: audio.len(),
             progress: true,
+            caption_session: settings.caption_session,
+            translate_audio: settings.translate_audio,
         };
         let mut initializing = false;
         let result = exchange(worker, request, audio, cancelled, &mut |on| {
@@ -253,7 +255,7 @@ fn exchange(
     audio: &[f32],
     cancelled: &AtomicBool,
     loading: &mut dyn FnMut(bool),
-) -> EngineResult<String> {
+) -> EngineResult<super::Transcript> {
     let audio_secs = audio.len() as u64 / u64::from(SAMPLE_RATE);
     let timeout = if worker.gpu.is_some() {
         60 + audio_secs
@@ -303,7 +305,8 @@ fn exchange(
             continue;
         }
         worker.last_used = Instant::now();
-        return reply.text.ok_or(match reply.error.as_deref() {
+        let confidence = reply.confidence;
+        return reply.text.map(|text| super::Transcript { text, confidence, cpu_fallback: false }).ok_or(match reply.error.as_deref() {
             Some("model_missing") => "model_missing",
             Some("checksum_mismatch") => "checksum_mismatch",
             _ => WORKER_ERROR,

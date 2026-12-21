@@ -5,6 +5,10 @@ fn main() {
     {
         let mut args = std::env::args().skip(1);
         let first = args.next();
+        if let Some(origin) = first.as_deref().filter(|v| v.starts_with("chrome-extension://")) {
+            let _ = aerra_voice::tab_audio::host(origin);
+            return;
+        }
         if first.as_deref() == Some(aerra_voice::engines::GPU_PROBE_ARGUMENT) {
             if aerra_voice::engines::run_gpu_probe().is_err() {
                 std::process::exit(1);

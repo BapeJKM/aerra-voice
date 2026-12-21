@@ -11,10 +11,13 @@ use std::{
         mpsc, Arc, Mutex,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub const SAMPLE_RATE: u32 = 16_000;
+/// Keep transient CPU and network delays bounded without splicing over missing sound.
+#[cfg(feature = "desktop")]
+pub(crate) const CAPTION_QUEUE_LIMIT: usize = 12 * SAMPLE_RATE as usize;
 pub(crate) const MAX_RECORDING_SAMPLES: usize = 2 * 60 * 60 * SAMPLE_RATE as usize;
 const METER_SAMPLES: usize = SAMPLE_RATE as usize / 40;
 pub const TAIL: Duration = Duration::from_millis(200);
@@ -93,15 +96,21 @@ struct Capture {
 }
 
 impl Capture {
-    fn push(&mut self, data: Vec<f32>) {
+    fn push(&mut self, data: impl AsRef<[f32]>) {
         self.push_limited(data, MAX_RECORDING_SAMPLES);
     }
 
-    fn push_limited(&mut self, mut data: Vec<f32>, limit: usize) {
+    fn push_limited(&mut self, data: impl AsRef<[f32]>, limit: usize) {
+        let mut data = data.as_ref();
         if let Some(recording) = &self.recording {
-            data.truncate(limit.saturating_sub(recording.len()));
+            data = &data[..data.len().min(limit.saturating_sub(recording.len()))];
         }
-        for sample in &data {
+        // Idle pre-roll only needs the rolling audio, never the level meter.
+        if self.recording.is_none() && !self.testing {
+            self.buffer_preroll(data);
+            return;
+        }
+        for sample in data {
             self.meter_squared += sample * sample;
             self.meter_samples += 1;
             if self.meter_samples == METER_SAMPLES {
@@ -114,8 +123,14 @@ impl Capture {
             }
         }
         if let Some(recording) = &mut self.recording {
-            recording.extend_from_slice(&data);
-        } else if self.preroll_samples > 0 {
+            recording.extend_from_slice(data);
+        } else {
+            self.buffer_preroll(data);
+        }
+    }
+
+    fn buffer_preroll(&mut self, data: &[f32]) {
+        if self.preroll_samples > 0 {
             self.preroll.extend(data);
             let overflow = self.preroll.len().saturating_sub(self.preroll_samples);
             self.preroll.drain(..overflow);
@@ -144,10 +159,11 @@ enum Request {
     Begin(Reply<()>),
     Stop(Reply<Vec<f32>>),
     Test(bool, Reply<()>),
+    StreamStopped,
 }
 
 pub struct Audio {
-    tx: mpsc::Sender<Request>,
+    tx: Arc<mpsc::Sender<Request>>,
     capture: Arc<Mutex<Capture>>,
 }
 
@@ -156,7 +172,9 @@ impl Audio {
         let (tx, rx) = mpsc::channel();
         let capture = Arc::new(Mutex::new(Capture::default()));
         let shared = Arc::clone(&capture);
-        thread::spawn(move || capture_thread(rx, shared, notify));
+        let tx = Arc::new(tx);
+        let wake = Arc::downgrade(&tx);
+        thread::spawn(move || capture_thread(rx, shared, notify, wake));
         Self { tx, capture }
     }
 
@@ -216,6 +234,105 @@ impl Audio {
     }
 }
 
+// A separate bounded queue, never the dictation recording or its current default device.
+#[cfg(feature = "desktop")]
+pub(crate) struct CaptionInput {
+    stream: Input,
+    capture: Arc<Mutex<Capture>>,
+}
+
+#[cfg(feature = "desktop")]
+impl CaptionInput {
+    const LIMIT: usize = CAPTION_QUEUE_LIMIT;
+
+    pub(crate) fn open(id: &str) -> Result<Self, &'static str> {
+        // Dictation also accepts legacy names. A caption source must match an exact input ID.
+        if id.parse::<cpal::DeviceId>().is_err() || !microphones()?.iter().any(|m| m.id == id) {
+            return Err("no_microphone");
+        }
+        let capture = Arc::new(Mutex::new(Capture {
+            preroll_samples: Self::LIMIT + 1,
+            ..Default::default()
+        }));
+        let stream = open_input(Some(id), &capture, Default::default())?;
+        Ok(Self { stream, capture })
+    }
+
+    pub(crate) fn check(&self) -> Result<(), &'static str> {
+        let data = self.capture.lock().map_err(|_| "no_microphone")?;
+        Self::validate(&data, self.stream.stopped())
+    }
+
+    pub(crate) fn read(&self) -> Result<Vec<f32>, &'static str> {
+        let mut data = self.capture.lock().map_err(|_| "no_microphone")?;
+        Self::drain(&mut data, self.stream.stopped())
+    }
+
+    // Sample the disconnect flag after acquiring the queue, including before publishing.
+    fn validate(data: &Capture, stopped: bool) -> Result<(), &'static str> {
+        if stopped {
+            return Err("no_microphone");
+        }
+        // The extra sample is a sentinel. Never stitch audio across a dropped interval.
+        if data.preroll.len() > Self::LIMIT {
+            return Err("caption_overrun");
+        }
+        Ok(())
+    }
+
+    fn drain(data: &mut Capture, stopped: bool) -> Result<Vec<f32>, &'static str> {
+        Self::validate(data, stopped)?;
+        Ok(data.preroll.drain(..).collect())
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn disconnected_caption_microphone_never_emits_buffered_audio() {
+    let mut capture = Capture::default();
+    capture.preroll.push_back(0.5);
+    assert_eq!(CaptionInput::drain(&mut capture, true), Err("no_microphone"));
+    assert_eq!(CaptionInput::drain(&mut capture, false).unwrap(), [0.5]);
+    // The device disappears while that chunk is being recognized.
+    assert_eq!(CaptionInput::validate(&capture, true), Err("no_microphone"));
+    let mut next = Capture::default();
+    assert!(CaptionInput::drain(&mut next, false).unwrap().is_empty());
+}
+
+#[cfg(all(test, windows, feature = "desktop"))]
+#[test]
+#[ignore = "opens the default microphone twice briefly, without recognition or storage"]
+fn caption_input_can_release_and_reopen_the_selected_endpoint() {
+    let mic = microphones()
+        .unwrap()
+        .into_iter()
+        .find(|m| m.is_default)
+        .unwrap();
+    for _ in 0..2 {
+        let input = CaptionInput::open(&mic.id).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!input.read().unwrap().is_empty());
+        drop(input);
+    }
+}
+
+#[cfg(all(test, feature = "desktop"))]
+#[test]
+fn caption_input_is_bounded_and_never_uses_an_empty_device() {
+    assert!(matches!(CaptionInput::open(""), Err("no_microphone")));
+    let mut data = Capture {
+        preroll_samples: CaptionInput::LIMIT + 1,
+        ..Default::default()
+    };
+    data.push(vec![0.1, 0.2]);
+    assert_eq!(CaptionInput::drain(&mut data, false).unwrap(), [0.1, 0.2]);
+    assert!(CaptionInput::drain(&mut data, false).unwrap().is_empty());
+    data.push(vec![0.0; CaptionInput::LIMIT * 2]);
+    assert_eq!(data.preroll.len(), CaptionInput::LIMIT + 1);
+    assert_eq!(CaptionInput::drain(&mut data, false), Err("caption_overrun"));
+    assert!(data.recording.is_none());
+}
+
 struct Input {
     _stream: cpal::Stream,
     stopped: Arc<AtomicBool>,
@@ -256,18 +373,38 @@ fn ensure_input<T>(
     Ok(())
 }
 
+// Only throttle repeated device failures. Control requests bypass the retry delay.
+fn next_request(rx: &mpsc::Receiver<Request>, retry_at: Instant) -> Option<Request> {
+    let mut request = rx.recv().ok()?;
+    while matches!(request, Request::StreamStopped) {
+        let delay = retry_at.saturating_duration_since(Instant::now());
+        if delay.is_zero() {
+            break;
+        }
+        match rx.recv_timeout(delay) {
+            Ok(next) => request = next,
+            Err(mpsc::RecvTimeoutError::Timeout) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+        }
+    }
+    Some(request)
+}
+
 fn capture_thread(
     rx: mpsc::Receiver<Request>,
     capture: Arc<Mutex<Capture>>,
     notify: impl Fn(&'static str),
+    wake: std::sync::Weak<mpsc::Sender<Request>>,
 ) {
-    let open = |device: Option<&str>| open_input(device, &capture);
+    let open = |device: Option<&str>| open_input(device, &capture, wake.clone());
     let mut device = None::<String>;
     let mut preroll = 0;
     let mut stream: Option<Input> = None;
     let mut lost_during_recording = false;
-    loop {
+    let mut retry_at = Instant::now();
+    while let Some(request) = next_request(&rx, retry_at) {
         if stream.as_ref().is_some_and(Input::stopped) {
+            retry_at = Instant::now() + Duration::from_millis(100);
             stream = None;
             let mut state = capture.lock().expect("capture lock");
             state.preroll.clear();
@@ -285,12 +422,9 @@ fn capture_thread(
                 lost_during_recording = true;
             }
         }
-        let request = match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(request) => request,
-            Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-        };
         match request {
+            // A retired stream can issue a late error. Only the current flag matters.
+            Request::StreamStopped => continue,
             Request::Configure(new_device, new_preroll, meter_gain_db) => {
                 let changed = device != new_device;
                 device = new_device;
@@ -375,6 +509,7 @@ fn capture_thread(
 fn open_input(
     requested: Option<&str>,
     capture: &Arc<Mutex<Capture>>,
+    wake: std::sync::Weak<mpsc::Sender<Request>>,
 ) -> Result<Input, &'static str> {
     let stopped = Arc::new(AtomicBool::new(false));
     let host = cpal::default_host();
@@ -431,10 +566,10 @@ fn open_input(
         .ok_or("no_microphone")?;
     let config = selected.config();
     let stream = match selected.sample_format() {
-        SampleFormat::F32 => input_stream::<f32>(&device, &config, capture, &stopped),
-        SampleFormat::I16 => input_stream::<i16>(&device, &config, capture, &stopped),
-        SampleFormat::I32 => input_stream::<i32>(&device, &config, capture, &stopped),
-        SampleFormat::U16 => input_stream::<u16>(&device, &config, capture, &stopped),
+        SampleFormat::F32 => input_stream::<f32>(&device, &config, capture, &stopped, wake),
+        SampleFormat::I16 => input_stream::<i16>(&device, &config, capture, &stopped, wake),
+        SampleFormat::I32 => input_stream::<i32>(&device, &config, capture, &stopped, wake),
+        SampleFormat::U16 => input_stream::<u16>(&device, &config, capture, &stopped, wake),
         _ => return Err("no_microphone"),
     }
     .map_err(|_| "no_microphone")?;
@@ -460,6 +595,7 @@ fn input_stream<T: SizedSample>(
     config: &cpal::StreamConfig,
     capture: &Arc<Mutex<Capture>>,
     stopped: &Arc<AtomicBool>,
+    wake: std::sync::Weak<mpsc::Sender<Request>>,
 ) -> Result<cpal::Stream, cpal::BuildStreamError>
 where
     f32: FromSample<T>,
@@ -468,21 +604,28 @@ where
     let stopped = Arc::clone(stopped);
     let channels = config.channels as usize;
     let mut resampler = Resampler::new(config.sample_rate);
+    let mut output = Vec::new();
     device.build_input_stream(
         config,
         move |samples: &[T], _| {
             let mono = samples.chunks_exact(channels).map(mono_sample);
-            let output = resampler.push(mono);
+            resampler.push_into(mono, &mut output);
             if !output.is_empty() {
-                capture.lock().expect("capture lock").push(output);
+                capture.lock().expect("capture lock").push(&output);
             }
         },
-        move |_| stopped.store(true, Ordering::Release),
+        move |_| {
+            if !stopped.swap(true, Ordering::AcqRel) {
+                if let Some(tx) = wake.upgrade() {
+                    let _ = tx.send(Request::StreamStopped);
+                }
+            }
+        },
         Some(Duration::from_secs(2)),
     )
 }
 
-struct Resampler {
+pub(crate) struct Resampler {
     rate: u64,
     frame: u64,
     next_output: u64,
@@ -490,7 +633,7 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(rate: u32) -> Self {
+    pub(crate) fn new(rate: u32) -> Self {
         Self {
             rate: rate.into(),
             frame: 0,
@@ -499,9 +642,17 @@ impl Resampler {
         }
     }
 
-    fn push(&mut self, input: impl Iterator<Item = f32>) -> Vec<f32> {
-        let output_rate = u64::from(SAMPLE_RATE);
+    pub(crate) fn push(&mut self, input: impl Iterator<Item = f32>) -> Vec<f32> {
         let mut output = Vec::new();
+        self.push_into(input, &mut output);
+        output
+    }
+
+    fn push_into(&mut self, input: impl Iterator<Item = f32>, output: &mut Vec<f32>) {
+        output.clear();
+        let output_rate = u64::from(SAMPLE_RATE);
+        let expected = (input.size_hint().0 as u64 * output_rate).div_ceil(self.rate);
+        output.reserve(expected as usize);
         for sample in input {
             let sample = if sample.is_finite() {
                 sample.clamp(-1.0, 1.0)
@@ -522,7 +673,6 @@ impl Resampler {
             self.frame += 1;
             self.previous = sample;
         }
-        output
     }
 }
 
@@ -598,8 +748,8 @@ mod tests {
             .add_extended_line("My desk mic")
             .build();
         assert_eq!(microphone_name(&endpoint), "My desk mic");
-        let generic = Builder::new("Микрофон").driver("G435").build();
-        assert_eq!(microphone_name(&generic), "Микрофон (G435)");
+        let generic = Builder::new("РњРёРєСЂРѕС„РѕРЅ").driver("G435").build();
+        assert_eq!(microphone_name(&generic), "РњРёРєСЂРѕС„РѕРЅ (G435)");
         let full = Builder::new("Mic (USB)").driver("USB").build();
         assert_eq!(microphone_name(&full), "Mic (USB)");
     }
@@ -673,8 +823,31 @@ mod tests {
     }
 
     #[test]
+    fn repeated_device_errors_do_not_delay_control_requests() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(Request::StreamStopped).unwrap();
+        tx.send(Request::StreamStopped).unwrap();
+        tx.send(Request::Configure(None, 0, 0.0)).unwrap();
+        drop(tx);
+        let retry = Instant::now() + Duration::from_secs(5);
+        assert!(matches!(next_request(&rx, retry), Some(Request::Configure(..))));
+        assert!(next_request(&rx, retry).is_none());
+    }
+
+    #[test]
+    fn idle_preroll_preserves_samples_without_meter_work() {
+        let mut input = Capture { preroll_samples: 2, ..Default::default() };
+        input.push(vec![0.1; METER_SAMPLES + 1]);
+        assert_eq!((input.meter, input.meter_samples), (0.0, 0));
+        input.begin();
+        input.push(vec![0.3; METER_SAMPLES]);
+        assert!(input.meter > 0.0);
+        assert_eq!(&input.stop()[..2], &[0.1, 0.1]);
+    }
+
+    #[test]
     fn level_uses_a_twenty_five_millisecond_perceptual_window() {
-        let mut input = Capture::default();
+        let mut input = Capture { testing: true, ..Default::default() };
         input.push(vec![0.01; METER_SAMPLES - 1]);
         assert_eq!(input.meter, 0.0);
         input.push(vec![0.01]);
@@ -733,6 +906,17 @@ mod tests {
         buffer.begin();
         buffer.push(vec![0.5]);
         assert_eq!(buffer.stop(), [0.2, 0.3, 0.4, 0.5]);
+    }
+
+    #[test]
+    fn callback_storage_is_reused_without_replaying_samples() {
+        let mut r = Resampler::new(SAMPLE_RATE);
+        let mut output = Vec::new();
+        r.push_into([0.25, 0.5].into_iter(), &mut output);
+        let buffer = output.as_ptr();
+        r.push_into([0.75].into_iter(), &mut output);
+        assert_eq!(output, [0.75]);
+        assert_eq!(buffer, output.as_ptr());
     }
 
     #[test]

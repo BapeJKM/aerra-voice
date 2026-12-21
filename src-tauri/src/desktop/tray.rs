@@ -179,8 +179,10 @@ pub(super) fn start(app: &AppHandle, core: &Arc<Core>) {
 fn local_name(id: &str) -> &str {
     match id {
         "parakeet-ultra" => "Ultra",
+        "parakeet-psy2" => "TranscribePsy2",
         "nemotron-35" => "Nemotron 3.5 ASR",
         "ribbon-1" => "Ribbon 1",
+        "gigaam-ml-2" => "GigaAM Multilingual",
         "parakeet-redux" => "Redux",
         "parakeet-v3" => "Parakeet V3",
         "large-v3-turbo" => "Turbo",
@@ -422,6 +424,8 @@ fn entries(
             t("Open app", "Открыть приложение", "Відкрити застосунок"),
             true,
         ),
+        #[cfg(windows)]
+        action("captions", t("Subtitles", "Субтитры", "Субтитри"), idle),
         Line,
         action(
             "last",
@@ -453,8 +457,7 @@ fn entries(
         ),
         group(t("Model", "Модель", "Модель"), &label(model_name), models),
         if is_local
-            && (model.starts_with("parakeet-")
-                || matches!(model.as_str(), "ribbon-1" | "nemotron-35"))
+            && crate::engines::automatic_language(&model)
         {
             action(
                 "automatic",
@@ -693,6 +696,14 @@ pub(super) fn clicked(app: &AppHandle, id: &str) {
         "open" => {
             let _ = shell::open_main(app, None);
         }
+        #[cfg(windows)]
+        "captions" => {
+            if shell::open_main(app, None).is_ok() {
+                if let Some(main) = app.get_webview_window("main") {
+                    let _ = main.eval("document.getElementById('open-captions')?.click()");
+                }
+            }
+        }
         "history"
         | "settings"
         | "settings/language"
@@ -752,13 +763,15 @@ fn perform(
         "cleanup" => json!({"basic_cleanup":!s.basic_cleanup}),
         "ai" => json!({"ai_cleanup":{"enabled":!s.ai_cleanup.enabled}}),
         "microphone" if value.is_empty() => json!({"microphone":null}),
-        "local_model" if s.engine != Engine::Local || !core.models.is_verified(value) => {
-            return Err("model_missing")
+        "local_model" if s.engine != Engine::Local => return Err("invalid_setting"),
+        "local_model" => {
+            core.models.readiness(value)?;
+            json!({"local_model":value})
         }
         "cloud_model" if s.engine != Engine::Openrouter => return Err("invalid_setting"),
         "translate_target" => json!({"translate": {"target": value}}),
         "translate_style" => json!({"translate": {"style": value}}),
-        "engine" | "microphone" | "language" | "output_mode" | "cloud_model" | "local_model" => {
+        "engine" | "microphone" | "language" | "output_mode" | "cloud_model" => {
             json!({(key):value})
         }
         _ => return Ok(()),

@@ -2,15 +2,17 @@
 
 The following list covers Rust packages reported by Cargo for the selected desktop and worker features, including build and test dependencies. Each package retains its own terms. See [Cargo.lock](src-tauri/Cargo.lock) for the exact sources and checksums.
 
-The list excludes separately downloaded models, drivers and native tools. See the [Windows build notes](src-tauri/README.md), [llama.cpp license](src-tauri/LICENSE-llama.cpp) and [Geist font license](ui/fonts/Geist-LICENSE.txt). Model weights are downloaded separately and are subject to their publishers' licenses.
+The list excludes separately downloaded models, drivers and native tools. See the [Windows build notes](src-tauri/README.md), [llama.cpp license](src-tauri/LICENSE-llama.cpp) and [Geist font license](ui/fonts/Geist-LICENSE.txt). The keyboard layout data and the Silero VAD weights that ship with the app are listed in [layout-NOTICE.txt](src-tauri/data/layout-NOTICE.txt). The Windows build includes a [patched sherpa-onnx library](src-tauri/sherpa/README.md) (Apache-2.0). Other model weights are downloaded separately and are subject to their publishers' licenses.
 
 | Package | Version | Declared license |
 | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |
 | aes | 0.9.4 | MIT OR Apache-2.0 |
+| ahash | 0.8.17 | MIT OR Apache-2.0 |
 | aho-corasick | 1.1.5 | Unlicense OR MIT |
 | alloc-no-stdlib | 3.0.0 | BSD-3-Clause |
 | alloc-stdlib | 0.3.0 | BSD-3-Clause |
+| allocator-api2 | 0.2.22 | MIT OR Apache-2.0 |
 | anyhow | 1.0.105 | MIT OR Apache-2.0 |
 | atomic-waker | 1.1.2 | Apache-2.0 OR MIT |
 | auto-launch | 0.6.1 | MIT |
@@ -118,6 +120,7 @@ The list excludes separately downloaded models, drivers and native tools. See th
 | getrandom | 0.4.4 | MIT OR Apache-2.0 |
 | glob | 0.3.4 | MIT OR Apache-2.0 |
 | hashbrown | 0.12.3 | MIT OR Apache-2.0 |
+| hashbrown | 0.14.5 | MIT OR Apache-2.0 |
 | hashbrown | 0.17.2 | MIT OR Apache-2.0 |
 | heck | 0.5.0 | MIT OR Apache-2.0 |
 | hex | 0.4.3 | MIT OR Apache-2.0 |
@@ -368,6 +371,7 @@ The list excludes separately downloaded models, drivers and native tools. See th
 | webview2-com | 0.39.1 | MIT |
 | webview2-com-macros | 0.8.1 | MIT |
 | webview2-com-sys | 0.39.1 | MIT |
+| whatlang | 0.16.4 | MIT |
 | whisper-rs | 0.16.0 | Unlicense |
 | whisper-rs-sys | 0.15.0 | Unlicense |
 | winapi-util | 0.1.11 | Unlicense OR MIT |
@@ -400,6 +404,8 @@ The list excludes separately downloaded models, drivers and native tools. See th
 | xattr | 1.7.0 | MIT OR Apache-2.0 |
 | yoke | 0.8.4 | Unicode-3.0 |
 | yoke-derive | 0.8.4 | Unicode-3.0 |
+| zerocopy | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
+| zerocopy-derive | 0.8.66 | BSD-2-Clause OR Apache-2.0 OR MIT |
 | zerofrom | 0.1.8 | Unicode-3.0 |
 | zerofrom-derive | 0.1.8 | Unicode-3.0 |
 | zeroize | 1.9.2 | Apache-2.0 OR MIT |

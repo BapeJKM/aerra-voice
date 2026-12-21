@@ -16,6 +16,10 @@ pub(super) struct Request {
     pub(super) samples: usize,
     #[serde(default)]
     pub(super) progress: bool,
+    #[serde(default)]
+    pub(super) caption_session: bool,
+    #[serde(default)]
+    pub(super) translate_audio: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -23,6 +27,8 @@ pub(super) struct Reply {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) loading: Option<bool>,
     pub(super) text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) confidence: Option<f32>,
     pub(super) error: Option<String>,
 }
 
@@ -40,6 +46,8 @@ pub fn run_local_worker(models: std::path::PathBuf, gpu: Option<i32>) -> io::Res
         let audio = read_audio(&mut input, request.samples)?;
         let settings = Settings {
             local_model: request.model,
+            caption_session: request.caption_session,
+            translate_audio: request.translate_audio,
             language: request.language,
             dictionary: request.dictionary,
             // The parent stops this process when the model has been idle too long; the worker
@@ -57,6 +65,7 @@ pub fn run_local_worker(models: std::path::PathBuf, gpu: Option<i32>) -> io::Res
                 let signal = Reply {
                     loading: Some(loading),
                     text: None,
+                    confidence: None,
                     error: None,
                 };
                 if serde_json::to_writer(&mut output, &signal).is_ok() {
@@ -64,14 +73,16 @@ pub fn run_local_worker(models: std::path::PathBuf, gpu: Option<i32>) -> io::Res
                 }
             }
         }) {
-            Ok(text) => Reply {
+            Ok(heard) => Reply {
                 loading: None,
-                text: Some(text),
+                text: Some(heard.text),
+                confidence: heard.confidence,
                 error: None,
             },
             Err(error) => Reply {
                 loading: None,
                 text: None,
+                confidence: None,
                 error: Some(error.into()),
             },
         };

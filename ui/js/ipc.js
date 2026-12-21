@@ -90,6 +90,7 @@ const mock = (() => {
     language: "auto",
     local_model: "large-v3-turbo",
     device: "auto",
+    editor_device: "auto",
     cloud_model: "openai/whisper-large-v3-turbo",
     microphone: null,
     preroll_ms: 300,
@@ -105,13 +106,23 @@ const mock = (() => {
     autostart: false,
     pill_mode: "on_demand",
     model_idle_minutes: 30,
+    save_history: true, use_dictionary: true, cloud_dictionary: false,
     dictionary: ["Aerra", "Tauri", "New York", "OpenRouter"],
     snippets: [
       { trigger: "мой имейл", text: "hello@example.com" },
       { trigger: "подпись", text: "С уважением,\nAlex" },
     ],
     translate: {
-      model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null, quick_engine:null,
+      model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null, layout_fix:true, layout_exclusions:[], prompts:[
+        {name:"Prompt",instruction:"Structure the input as a Markdown prompt. Keep the original language.",keys:null},
+        {name:"Clean",instruction:"Remove filler while preserving meaning and language.",keys:null},
+      ], local_model:null, offline_model:null, offline_device:"auto", quick_engine:null, live:false, live_delay_ms:800, ipa:true,
+      cache_parts: true, cloud_glossary: false,
+      glossary: [
+        { source: "Russian", target: "English (US)", term: "созвон", preferred: "call" },
+        { source: "Russian", target: "English (US)", term: "дедлайн", preferred: "due date" },
+        { source: null, target: "English (US)", term: "Aerra", preferred: "Aerra" },
+      ],
       favorites: ["English (US)", "Russian"],
       target: "English (US)",
       style: "chat",
@@ -148,6 +159,7 @@ const mock = (() => {
 
   const models = [
     {id:"ribbon-1",recommended:true,size_bytes:508471871,installed:false},
+    {id:"gigaam-ml-2",recommended:true,size_bytes:793087985,installed:false},
     ...["ow-08","ow-2","ow-4","qwen-2","qwen-4"].map((id,i)=>({id:"edit-"+id,size_bytes:[811843616,1274396960,2708804800,1280835840,2740937888][i],installed:false})),
     { id: "large-v3-turbo", size_bytes: 1_624_555_275, installed: true, recommended: true },
     { id: "medium", size_bytes: 1_533_763_059, installed: false, recommended: false },
@@ -155,7 +167,11 @@ const mock = (() => {
     { id: "small", size_bytes: 487_601_967, installed: false, recommended: false },
     { id: "base", size_bytes: 147_951_465, installed: false, recommended: false },
     { id: "parakeet-ultra", size_bytes: 629_512_715, installed: false, recommended: true },
+    { id: "parakeet-psy2", size_bytes: 670_589_751, installed: false, recommended: true },
     { id: "parakeet-redux", size_bytes: 416_471_283, installed: false, recommended: false },
+    { id:"translategemma-4b", size_bytes:2489909760, installed:true },
+    { id:"translategemma-12b", size_bytes:7300794112, installed:false },
+    { id:"translategemma-27b", size_bytes:16546704480, installed:false },
     { id: "parakeet-v3", size_bytes: 670_000_000, installed: false, recommended: false },
   ];
 
@@ -207,8 +223,9 @@ const mock = (() => {
       engine_ready: ready,
       not_ready_key: ready ? null : local ? "model_missing" : "key_missing",
       hotkey_label: settings.hotkey.keys.map(keyLabel).join(" + "),
-      hardware:{gpu:"NVIDIA GeForce RTX 4050 Laptop GPU",ram_mb:16000,vram_mb:6144,threads:16,editor:"edit-ow-4",recognition:"parakeet-ultra"},
-      gpu: { backend: "vulkan", name: "NVIDIA GeForce RTX 4050 Laptop GPU" },
+      hardware:{whisper_gpu:true,gpu:"NVIDIA GeForce RTX 4050 Laptop GPU",ram_mb:16000,vram_mb:6144,threads:16,editor:"edit-ow-4",recognition:"parakeet-ultra"},
+      gpu: settings.device === "cpu" || (settings.device === "auto" && ["ribbon-1","gigaam-ml-2"].includes(settings.local_model))
+        ? {backend:"cpu", name:null} : {backend:"vulkan",name:"NVIDIA GeForce RTX 4050 Laptop GPU"},
       version: "2.0.0-dev",
       translate_label: translateLabel(),
     };
@@ -246,7 +263,114 @@ const mock = (() => {
 
   const err = (code, params) => Promise.reject({ code, params });
 
+  // Browser preview shares the real controls but never opens a microphone.
+  let caption = { session: 0, phase: "off", kind: "microphone", source: "", language: "auto", show: "original", target: null, read_aloud: false, error_key: null };
+  let ccRows = [], keepLog = false;
+  const archives = new Map();
+  function previewLog({action, session, id, before, after, format, mode}) {
+    if (action === "list") return [...archives.values()].map(({id,started_ms}) => ({id,started_ms})).reverse();
+    if (action === "delete") { archives.delete(id); return; }
+    if (!id && session !== caption.session) return err("cancelled");
+    const rows = id ? archives.get(id)?.rows : ccRows;
+    if (!rows) return err("cc_file_error");
+    if (action === "read") {
+      const end = before ? before-1 : after != null ? after+120 : rows.length;
+      return {total:rows.length, keep:!id && keepLog, rows:rows.slice(Math.max(0,end-120),end)};
+    }
+    const stamp = ms => new Date(ms).toISOString().slice(11,23).replace(".",",");
+    let n=0;
+    return rows.map(row => {
+      const lines=[mode!=="translation" && row.original,mode!=="original" && row.translation].filter(Boolean);
+      if (!lines.length) return "";
+      if (format==="txt") return lines.join("\r\n")+"\r\n"+(mode==="both"?"\r\n":"");
+      return (++n)+"\r\n"+stamp(row.start_ms)+" --> "+stamp(row.end_ms)+"\r\n"+lines.join("\r\n")+"\r\n\r\n";
+    }).join("");
+  }
+  function captionState(phase, patch = {}) {
+    caption = { ...caption, ...patch, phase, session: caption.session + 1,
+      theme: settings.theme, ui_language: settings.ui_language };
+    emit("caption_state", caption, false);
+  }
+  const studySessions = new Map();
   const commands = {
+    caption_status: () => caption,
+    caption_log: previewLog,
+    study_languages: () => [...new Set([settings.translate.target,...settings.translate.favorites])],
+    study_translate: ({term}) => ({translation:"Demo · "+term, detected:null}),
+    study_words: ({action,entry,id,query,session}) => {
+      let rows = store.load("study",[]);
+      if (action === "list") return rows;
+      if (action === "hints") return rows.filter(r=>r.term.toLowerCase()===query.term.toLowerCase()
+        && r.target===query.target && (r.source || "")===query.source
+        && (query.source || (session && session===caption.session && studySessions.get(r.id)===session))).map(({translation,detected})=>({translation,detected}));
+      if (action === "delete") rows = rows.filter(row => row.id !== id);
+      else {
+        const match = rows.find(row => ["term","translation","target","detected","source"].every(k =>
+          (row[k] || "").toLowerCase()===(entry[k] || "").toLowerCase()));
+        rows = rows.filter(row => row !== match);
+        const row = match || {...entry,id:crypto.randomUUID(),count:1,examples:[]};
+        if (entry.dated) row.saved_ms = Date.now();
+        if (row.example!==entry.example && !row.examples.includes(entry.example)) {
+          row.examples.push(entry.example);
+          row.count++;
+        }
+        if (session) studySessions.set(row.id,session);
+        rows.unshift(row);
+      }
+      store.save("study",rows);
+      emit("study_changed",null,false);
+    },
+    caption_keep: ({session,keep}) => {
+      if (session !== caption.session) return err("cancelled");
+      keepLog=keep;
+    },
+    // Demo programs. The real list comes from Windows audio sessions.
+    list_caption_apps: () => [
+      { id: "app-1", name: "Google Chrome", browser: true, audible: true, icon: null },
+      { id: "app-2", name: "Discord", browser: false, audible: true, icon: null },
+      { id: "app-3", name: "Telegram Desktop", browser: false, audible: false, icon: null },
+      // A busy desktop: the picker grows to three rows of cards.
+      ...["NVIDIA Broadcast", "Remote Desktop Connection", "Spotify", "Zoom Workplace", "WhatsApp"].map((name, i) =>
+        ({ id: "app-" + (i + 4), name, browser: false, audible: i === 0, icon: null })),
+    ],
+    start_captions: ({ kind, source, language, show = "original", target = null, read_aloud = false }) => {
+      ccRows=[];
+      keepLog=false;
+      captionState("listening", { kind, source, language, show, target, read_aloud });
+      const { session } = caption;
+      // Demo: one phrase, and its translation when both are shown.
+      setTimeout(() => {
+        if (caption.session !== session) return;
+        ccRows.push({index:1,start_ms:0,end_ms:1400,original:"Встретимся завтра в это же время?",translation:null});
+        emit("caption_log_changed",{session,index:1},false);
+        if (show !== "original") setTimeout(() => {
+          if (caption.session !== session) return;
+          ccRows[0].translation="See you tomorrow at the same time?";
+          emit("caption_log_changed",{session,index:1},false);
+        },600);
+        emit("caption_cue", { session, segment: 1, revision: 1, group: 1,
+          text: show === "translation" ? "See you tomorrow at the same time?" : "Встретимся завтра в это же время?" }, false);
+        if (show === "both") setTimeout(() => emit("caption_translation", { session, segment: 1, group: 1,
+          text: "See you tomorrow at the same time?" }, false), 600);
+      }, 400);
+    },
+    speak_caption: () => { throw { code: "network_error" }; },
+    caption_layout: () => {},
+    control_captions: ({ session, action }) => {
+      if (session !== caption.session) return err("cancelled");
+      if (action === "review") return emit("caption_review",{session},false);
+      if (action === "stop") {
+        if (keepLog && ccRows.length) {
+          const id=String(session);
+          archives.set(id,{id,started_ms:Date.now(),rows:ccRows});
+        }
+        ccRows=[];
+        keepLog=false;
+      }
+      if (action === "center" || action === "restore") emit("caption_controls", { session, action }, false);
+      else captionState({ pause: "paused", resume: "listening", stop: "off" }[action],
+        action === "stop" ? { kind: "microphone", source: "", read_aloud: false } : {});
+    },
     get_settings: () => settings,
     get_cleanup_prompts: () => ({
       standard: "Clean up the transcript. Preserve the language and intent.",
@@ -265,8 +389,24 @@ const mock = (() => {
     close_bubble: () => null,
     // No server in the preview: the bubble falls back to the system voice.
     speak_text: () => { throw { code: "network_error" }; },
-    quick_translate: ({ text }) => ({ translation: text.startsWith("Привет") ? "Hey, wanna hop on a call tomorrow?" : "Demo translation", detected: "Russian", target: settings.translate.target }),
+    quick_translate: ({ text, target, group }) => {
+      const result = { id:crypto.randomUUID(), translation: text.startsWith("Привет") ? "Hey, wanna hop on a call tomorrow?" : "Demo translation", detected: "Russian", target: target || settings.translate.target };
+      if (!settings.save_history) return result;
+      if (group) history = history.filter(item => item.group !== group);
+      history.unshift({ ...result, ts:Date.now()/1000, kind:"translation", group,
+        source_text:text, text:result.translation });
+      store.save("history", history);
+      return result;
+    },
     close_quick: () => null,
+    // Demo entry in the translator's shape; the real one comes from translate.aerra.io.
+    lookup_term: ({ term, target }) => ({ lang: "English", headword: term.trim().toLowerCase(), ipa: "kɔl",
+      entries: [{ pos: "noun", senses: [{ translations: target.startsWith("English") ? ["phone call"] : ["звонок", "созвон"], hint: "on the phone",
+        examples: [{ source: "Let's have a quick call.", target: "Давай быстро созвонимся." }] }] },
+        { pos: "verb", senses: [{ translations: ["звонить"], examples: [{ source: "Call me tomorrow.", target: "Позвони мне завтра." }] }] }] }),
+    alternatives_available: () => true,
+    translation_options: () => ["Hello", "Hi", "Hi there", "Greetings", "Hello there"],
+    ipa_text: ({ text }) => "heɪ, ˈwɑnə hɑp ɑn ə kɔl təˈmɑroʊ?" + (text.length > 60 ? " …" : ""),
     list_microphones: () => [
       { id: "mic-1", name: "Microphone (NVIDIA Broadcast)", is_default: true },
       { id: "mic-2", name: "Headset Microphone (HyperX Cloud II)", is_default: false },
@@ -281,7 +421,7 @@ const mock = (() => {
       {id:"qwen/qwen3-tts-1.7b", name:"Qwen: Qwen3 TTS 1.7B", format:"mp3", voices:["vivian"]},
       {id:"fish-audio/drama-3", name:"Fish Audio: Drama 3", format:"mp3", voices:[]},
     ],
-    list_cleanup_models: () => [{id:"~openai/gpt-luna-latest",name:"OpenAI: GPT Luna Latest"},{id:"anthropic/claude-sonnet-4.5",name:"Anthropic: Claude Sonnet 4.5"}],
+    list_cleanup_models: () => [{id:"~openai/gpt-terra-latest",name:"Terra",efforts:["none","low","medium","high"]},{id:"~openai/gpt-luna-latest",name:"OpenAI: GPT Luna Latest"},{id:"anthropic/claude-sonnet-4.5",name:"Anthropic: Claude Sonnet 4.5",efforts:["none","low","medium","high"],effort:"medium"}],
     list_cloud_models: () => new Promise((r) => setTimeout(() => r([
       { id: "openai/whisper-large-v3-turbo", name: "Whisper Large V3 Turbo", price_label: null, latency_ms: 387 },
       { id: "openai/whisper-large-v3", name: "Whisper Large V3", price_label: null, latency_ms: 1100 },
@@ -292,7 +432,7 @@ const mock = (() => {
       { id: "microsoft/mai-transcribe-2.5", name: "Microsoft MAI-Transcribe 2.5", price_label: null, latency_ms: 370 },
       { id: "nvidia/nemotron-3.5-transcribe", name: "NVIDIA Nemotron 3.5 Transcribe", price_label: null, latency_ms: 1146 },
     ].sort((x, y) => x.latency_ms - y.latency_ms)), 300)),
-    list_models: () => modelState.map((m) => ({ ...m, downloading: downloads.has(m.id) })),
+    list_models: ({editing,translating=false}) => modelState.filter(m => m.id.startsWith("translategemma-") === translating && (translating || editing == null || m.id.startsWith("edit-") === editing)).map((m) => ({ ...m, checking: false, downloading: downloads.has(m.id) })),
     download_model: ({ id }) => {
       const m = modelState.find((x) => x.id === id);
       if (!m) return err("unknown_model");
@@ -368,8 +508,52 @@ const mock = (() => {
       };
       emit("hotkey_preview", { ticket, label: "" }, false);
     }),
-    get_history: ({ limit }) => [...history].sort((a, b) => b.ts - a.ts).slice(0, limit || 500),
+    corrections: ({ action: a }) => {
+      const state = store.load("corrections", { enabled: true, rules: [] });
+      const rule = state.rules.find(r => r.id === a.id);
+      if (a.op === "get") return state;
+      if (a.op === "enable") state.enabled = a.enabled;
+      else if (a.op === "clear") state.rules = [];
+      else if (a.op === "remember") {
+        const item = history.find(i => i.id === a.id);
+        if (!state.enabled || !item?.correction_scope || item.paste_failed || item.kind ||
+            !settings.save_history || !settings.use_dictionary) return err("correction_unavailable");
+        const tokens = s => [...s.matchAll(/\p{L}+/gu)].map(m => m[0]);
+        const old = tokens(item.text), revised = tokens(a.text);
+        const i = old.findIndex((w, j) => w !== revised[j]);
+        const from = old[i], to = revised[i];
+        if (!from || !to || from.length < 4 || to.length < 4 || from.toLowerCase() === to.toLowerCase()
+            || item.text.replace(from, to) !== a.text) return err("correction_invalid");
+        const before = old[i-1]?.length >= 4;
+        const cue = old[before ? i-1 : i+1]?.toLowerCase();
+        if (!cue || cue.length < 4) return err("correction_invalid");
+        const scope = item.correction_scope;
+        const match = state.rules.find(r => r.from === from && r.cue === cue && r.before === before
+          && r.scope.join() === scope.join());
+        if (state.rules.some(r => r.confirmations.includes(item.id)) ||
+            match && (match.to !== to || match.confirmations.length >= 2)) return err("correction_conflict");
+        if (match) match.confirmations.push(item.id);
+        else state.rules.push({ id: "c" + Date.now(), scope, from, to, cue, before, confirmations: [item.id] });
+      } else if (!rule) return err("correction_unavailable");
+      else if (a.op === "edit") {
+        if (!/^\p{L}{4,32}$/u.test(a.to)) return err("correction_invalid");
+        rule.to = a.to;
+        rule.confirmations.length = 1;
+      } else if (a.op === "undo") rule.confirmations.pop();
+      else if (a.op === "forget") rule.confirmations = [];
+      state.rules = state.rules.filter(r => r.confirmations.length);
+      store.save("corrections", state);
+      return state;
+    },
+    get_history: ({ limit, offset = 0 }) => history.filter(i => !location.pathname.endsWith("/quick.html")
+      || (i.kind === "translation" && i.source_text && i.target)).sort((a, b) => b.ts - a.ts).slice(offset, offset + (limit || 500)),
+    reopen_translation: ({ id }) => {
+      sessionStorage.setItem("av-demo-reopen", JSON.stringify(history.find(item => item.id === id)));
+      location.href = "quick.html";
+    },
     delete_history_item: ({ id }) => { history = history.filter((h) => h.id !== id); store.save("history", history); },
+    translation_cache_size: () => 0,
+    clear_translation_cache: () => null,
     clear_history: () => { history = []; store.save("history", history); },
     get_stats: () => {
       const t = Date.now() / 1000;
@@ -403,11 +587,15 @@ const mock = (() => {
       setTimeout(() => {
         const text = "Это пример распознанного текста из заглушки бэкенда.";
         const item = { id: "h" + Date.now(), ts: Date.now() / 1000, text, words: 8, engine: settings.engine };
-        history = [item, ...history];
-        store.save("history", history);
+        if (settings.save_history) {
+          if (!quick && settings.use_dictionary && store.load("corrections", {}).enabled)
+            item.correction_scope = ["demo.exe", "auto-cyr"];
+          history = [item, ...history];
+          store.save("history", history);
+        }
         if (quick) emit("quick_dictation", { text });
         setState("idle");
-        emit("dictation_done", { item });
+        if (settings.save_history) emit("dictation_done", { item });
       }, Math.max(600, eta_ms));
     },
     cancel_dictation: () => { locked = false; levelsOn(false); setState("idle"); },

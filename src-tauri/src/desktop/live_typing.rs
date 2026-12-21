@@ -3,6 +3,21 @@ mod tests {
     use super::*;
 
     #[test]
+    fn original_draft_survives_a_middle_chunk_edit() {
+        let mut output = Output::default();
+        let s = Settings::default();
+        for phrase in ["Начало.", "Скрипт на питоне.", "", "Конец."] {
+            let next = output.apply_profile(phrase.into(), crate::desktop::profile::Profile::Chat, &s);
+            if !next.is_empty() {
+                output.text.push_str(separator(&output.text, &next));
+                output.text.push_str(&next);
+            }
+        }
+        assert_eq!(output.text, "Начало. Скрипт на Python. Конец.");
+        assert_eq!(output.before_profile.as_deref(), Some("Начало. Скрипт на питоне. Конец."));
+    }
+
+    #[test]
     fn only_a_cloud_editor_edits_live_phrases() {
         let mut s = Settings::default();
         s.ai_cleanup.enabled = true;
@@ -17,6 +32,111 @@ mod tests {
         let draft = draft_settings(s.clone());
         assert_eq!(draft, s);
         assert!(Endpoint::for_settings(&draft).editing);
+    }
+
+    #[test]
+    fn caption_memory_breaks_once_per_long_audio_gap() {
+        let mut p=Phrases::new(&Settings::default());
+        let second=audio::SAMPLE_RATE as usize / FRAME_SIZE;
+        for epoch in 0..2 {
+            p.observe_voice(true);
+            for _ in 0..second { p.observe_voice(false); }
+            assert_eq!(p.context_epoch,epoch);
+            for _ in 0..second*8 { p.observe_voice(false); }
+            assert_eq!(p.context_epoch,epoch+1);
+        }
+    }
+
+    #[test]
+    fn caption_groups_follow_audio_pauses_not_chunk_boundaries() {
+        let mut phrases = Phrases::new(&Settings::default());
+        let silence = audio::SAMPLE_RATE as usize * 640 / 1000;
+        for _ in 0..2 {
+            for _ in 0..silence / FRAME_SIZE - 1 {
+                phrases.observe_voice(false);
+            }
+            assert_eq!(phrases.speech_group(), 0);
+            phrases.observe_voice(true);
+        }
+        let cancel = AtomicBool::new(false);
+        for _ in 0..3 {
+            for chunk in vec![0.0; silence].chunks(713) {
+                phrases.push(chunk);
+                assert!(phrases.next(&cancel).unwrap().is_none());
+            }
+            assert_eq!(phrases.speech_group(), 1);
+        }
+        phrases.observe_voice(true);
+        for _ in 0..silence / FRAME_SIZE {
+            phrases.observe_voice(false);
+        }
+        assert_eq!(phrases.speech_group(), 2);
+    }
+
+    #[test]
+    fn playback_pause_resets_gain_without_amplifying_silence() {
+        let cancel = AtomicBool::new(false);
+        let mut phrases = Phrases::new(&Settings::default());
+        phrases.playback_peak = 0.7;
+        phrases.push(&[0.0; FRAME_SIZE * 40]);
+        assert!(phrases.next_frame(&cancel, true).unwrap().is_none());
+        assert_eq!(phrases.playback_peak, 0.0);
+        assert_eq!(phrases.speech_group(), 1);
+    }
+
+    #[test]
+    fn caption_activity_requires_sustained_speech_and_stops_on_quiet() {
+        let mut phrases = Phrases::new(&Settings::default());
+        for _ in 0..MIN_VOICE_FRAMES {
+            assert!(!phrases.speech_in_progress());
+            phrases.endpoint.push(true);
+        }
+        assert!(phrases.speech_in_progress());
+        phrases.endpoint.push(false);
+        assert!(!phrases.speech_in_progress());
+    }
+
+    #[test]
+    fn local_caption_boundaries_keep_word_fragments_together() {
+        let mut settings = Settings {
+            engine: Engine::Local,
+            local_model: crate::engines::GIGAAM_ID.into(),
+            caption_session: true,
+            ..Default::default()
+        };
+        let mut ep = Endpoint::for_settings(&settings);
+        for _ in 0..30 { assert!(!ep.push(true)); }
+        for _ in 0..7 { assert!(!ep.push(false)); }
+        assert!(!ep.push(true));
+        for _ in 0..7 { assert!(!ep.push(false)); }
+        assert!(ep.push(false));
+        // A longer segment can close on a shorter pause, but not one frame early.
+        for (speech, ends) in [(76, false), (77, true)] {
+            let mut segment = Endpoint::for_settings(&settings);
+            for _ in 0..speech { assert!(!segment.push(true)); }
+            for _ in 1..PAUSE_FRAMES { assert!(!segment.push(false)); }
+            assert_eq!(segment.push(false), ends);
+        }
+        let mut continuous = Endpoint::for_settings(&settings);
+        for _ in 1..HARD_LIMIT_FRAMES { assert!(!continuous.push(true)); }
+        assert!(continuous.push(true));
+        settings.caption_session = false;
+        let mut dictation = Endpoint::for_settings(&settings);
+        for _ in 0..30 { assert!(!dictation.push(true)); }
+        for _ in 1..PAUSE_FRAMES { assert!(!dictation.push(false)); }
+        assert!(dictation.push(false));
+    }
+
+    #[test]
+    fn cpu_whisper_captions_keep_short_pauses_and_bound_continuous_speech() {
+        let s = Settings { caption_session:true, device:crate::settings::Device::Cpu, ..Default::default() };
+        let mut ep = Endpoint::for_settings(&s);
+        for _ in 0..60 { assert!(!ep.push(true)); }
+        for _ in 0..19 { assert!(!ep.push(false)); }
+        assert!(ep.push(false));
+        let mut ep = Endpoint::for_settings(&s);
+        for _ in 1..240 { assert!(!ep.push(true)); }
+        assert!(ep.push(true));
     }
 
     #[test]
@@ -288,7 +408,7 @@ mod tests {
 use super::core::Core;
 use crate::{
     audio, inject,
-    settings::{Engine, OutputMode, Settings},
+    settings::{Engine, Settings},
 };
 use earshot::{Detector, FRAME_SIZE};
 use std::{
@@ -310,12 +430,14 @@ const PRE_CONTEXT_FRAMES: usize = 8;
 // Let short cloud phrases include a little context and bound the request rate.
 const CLOUD_MIN_SEGMENT_FRAMES: usize = 30;
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Endpoint {
     frames: usize,
     voice: usize,
     quiet: usize,
     min_frames: usize,
+    batch: bool,
+    automatic_captions: bool,
     editing: bool,
 }
 
@@ -334,6 +456,13 @@ impl Endpoint {
 
     fn for_settings(s: &Settings) -> Self {
         let mut endpoint = Self::for_engine(s.engine);
+        // CPU Whisper pays an encoder pass for every phrase. Batch short pauses
+        // while keeping the low-latency endpoints for dictation and fast models.
+        endpoint.batch = s.caption_session && s.engine == Engine::Local
+            && s.device == crate::settings::Device::Cpu
+            && !crate::engines::automatic_language(&s.local_model);
+        endpoint.automatic_captions = s.caption_session && s.engine == Engine::Local
+            && crate::engines::automatic_language(&s.local_model);
         if s.ai_cleanup.enabled {
             // Prefer a short pause. Bound request frequency for brief hesitations.
             endpoint.editing = true;
@@ -353,6 +482,16 @@ impl Endpoint {
         } else {
             self.quiet += 1;
         }
+        // Automatic language recognition needs enough speech to distinguish
+        // languages. A short gap inside a word must not start a new detection.
+        if self.automatic_captions {
+            return self.quiet >= 8
+                || (self.frames >= MAX_SEGMENT_FRAMES && self.quiet >= PAUSE_FRAMES)
+                || self.frames >= HARD_LIMIT_FRAMES;
+        }
+        if self.batch {
+            return self.quiet >= 20 || (self.frames >= 180 && self.quiet > 0) || self.frames >= 240;
+        }
         (self.quiet >= if self.editing { 9 } else { PAUSE_FRAMES }
             && self.frames >= self.min_frames)
             || (self.quiet >= if self.editing { 3 } else { 1 } && self.frames >= MAX_SEGMENT_FRAMES)
@@ -363,7 +502,23 @@ impl Endpoint {
 #[derive(Default)]
 pub struct Output {
     pub text: String,
+    pub before_profile: Option<String>,
     pub cpu_fallback: bool,
+}
+
+impl Output {
+    // Allocate a second draft only from the first changed chunk onwards.
+    fn apply_profile(&mut self, text: String, profile: super::profile::Profile, settings: &Settings) -> String {
+        let edit = profile.correct(&text, settings);
+        if edit.is_some() && self.before_profile.is_none() {
+            self.before_profile = Some(self.text.clone());
+        }
+        if let Some(original) = self.before_profile.as_mut().filter(|_| !text.is_empty()) {
+            original.push_str(separator(original, &text));
+            original.push_str(&text);
+        }
+        edit.unwrap_or(text)
+    }
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
@@ -378,16 +533,21 @@ impl LiveTyping {
         core: Weak<Core>,
         generation: u64,
         target: Option<usize>,
+        destination: super::destination::Destination,
         settings: Settings,
         variants: BTreeMap<String, Vec<String>>,
         cancelled: Arc<AtomicBool>,
     ) -> Self {
         let (final_audio, tail) = mpsc::channel::<Vec<f32>>();
-        // A cloud editor is fast enough to edit each phrase as it is spoken, with the text
-        // already written as context. The local editor is slower than speech: per phrase it
+        // A cloud editor sees only the current phrase. The local editor is slower than speech: it
         // queued the phrases, so the text only appeared after the user stopped. With it the raw
-        // recognition is typed (plus dictionary, snippets, mechanical cleanup). Either way one
-        // AI edit of the whole text runs at the end and replaces the draft (Core::stop).
+        // recognition is typed until a local edit replaces the draft on stop.
+        // An assembled local edit gets one terminology pass on stop.
+        let profile = if settings.ai_cleanup.enabled && settings.ai_cleanup.local_model.is_some() {
+            super::profile::Profile::Unknown
+        } else {
+            destination.profile(&settings.translate.layout_exclusions)
+        };
         let settings = draft_settings(settings);
         let worker = thread::spawn(move || {
             // One ordered writer allows recognition of the next phrase during editing.
@@ -400,7 +560,7 @@ impl LiveTyping {
                 let mut writer = Typing::new(settings, variants, cancelled, target);
                 for text in receive {
                     let app = output_core.upgrade().ok_or("cancelled")?;
-                    if let Err(code) = writer.write_transcript(&app, text) {
+                    if let Err(code) = writer.write_transcript(&app, text, &destination, profile) {
                         if code != "cancelled" {
                             app.live_failed(generation, code);
                         }
@@ -441,11 +601,21 @@ struct Typing {
     cancelled: Arc<AtomicBool>,
     target: Option<usize>,
     output: Output,
+    phrases: Phrases,
+    warned: bool,
+}
+
+// Only acoustic state is shared with captions. No editor, injection target or transcript.
+pub(super) struct Phrases {
+    quiet_samples: usize,
+    speech_group: u64,
+    pub(super) context_epoch: u64,
     detector: Detector,
+    playback_peak: f32,
+    initial: Endpoint,
     endpoint: Endpoint,
     pending: Vec<f32>,
     processed: usize,
-    warned: bool,
 }
 
 impl Typing {
@@ -455,17 +625,14 @@ impl Typing {
         cancelled: Arc<AtomicBool>,
         target: Option<usize>,
     ) -> Self {
-        let endpoint = Endpoint::for_settings(&settings);
+        let phrases = Phrases::new(&settings);
         Self {
             settings,
             variants,
             cancelled,
             target,
             output: Output::default(),
-            detector: Detector::default(),
-            endpoint,
-            pending: Vec::new(),
-            processed: 0,
+            phrases,
             warned: false,
         }
     }
@@ -475,17 +642,111 @@ impl Typing {
         samples: &[f32],
         mut emit: impl FnMut(&mut Self, Vec<f32>) -> Result<()>,
     ) -> Result<()> {
+        self.phrases.push(samples);
+        while let Some(audio) = self.phrases.next(&self.cancelled)? {
+            emit(self, audio)?;
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self, emit: impl FnOnce(&mut Self, Vec<f32>) -> Result<()>) -> Result<()> {
+        if let Some(audio) = self.phrases.flush(&self.cancelled)? {
+            emit(self, audio)?;
+        }
+        Ok(())
+    }
+}
+
+impl Phrases {
+    pub(super) fn new(settings: &Settings) -> Self {
+        let initial = Endpoint::for_settings(settings);
+        Self {
+            quiet_samples: 0,
+            speech_group: 0,
+            context_epoch: 0,
+            detector: Detector::default(),
+            playback_peak: 0.0,
+            endpoint: initial.clone(),
+            initial,
+            pending: Vec::new(),
+            processed: 0,
+        }
+    }
+
+    // Unlike the short recognition endpoint, this pause spans multiple chunks and
+    // survives draining the pre-context buffer. Count each detector frame only once.
+    fn observe_voice(&mut self, voice: bool) {
+        const PAUSE: usize = audio::SAMPLE_RATE as usize * 640 / 1000;
+        if voice {
+            self.quiet_samples = 0;
+        } else {
+            // The visual block breaks sooner than the translation topic.
+            const LONG: usize = audio::SAMPLE_RATE as usize * 4;
+            let old = self.quiet_samples;
+            self.quiet_samples = (old + FRAME_SIZE).min(LONG);
+            if old < PAUSE && self.quiet_samples >= PAUSE {
+                self.speech_group += 1;
+            }
+            if old < LONG && self.quiet_samples >= LONG {
+                self.context_epoch += 1;
+            }
+        }
+    }
+
+    pub(super) fn speech_group(&self) -> u64 {
+        self.speech_group
+    }
+
+    pub(super) fn speech_in_progress(&self) -> bool {
+        self.endpoint.voice >= MIN_VOICE_FRAMES && self.endpoint.quiet == 0
+    }
+
+    pub(super) fn buffered_samples(&self) -> usize {
+        self.pending.len()
+    }
+
+    pub(super) fn push(&mut self, samples: &[f32]) {
         self.pending.extend_from_slice(samples);
+    }
+
+    pub(super) fn next(&mut self, cancelled: &AtomicBool) -> Result<Option<Vec<f32>>> {
+        self.next_frame(cancelled, false)
+    }
+
+    pub(super) fn next_frame(&mut self, cancelled: &AtomicBool, playback: bool) -> Result<Option<Vec<f32>>> {
         while self.pending.len() >= self.processed + FRAME_SIZE {
-            if self.cancelled.load(Ordering::Acquire) {
+            if cancelled.load(Ordering::Acquire) {
                 return Err("cancelled");
             }
             let end = self.processed + FRAME_SIZE;
-            let voice = self
-                .detector
-                .predict(&self.pending[self.processed..end])
-                .is_voice();
+            let frame = &self.pending[self.processed..end];
+            let mut scaled = [0.0; FRAME_SIZE];
+            let detection = if playback {
+                // A quiet stream must reach voice detection before phrase-level gain.
+                // Keep the original samples and let recent peaks decay across frames.
+                let peak = frame.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+                self.playback_peak = (self.playback_peak * 0.98).max(peak);
+                if (1e-5..0.03).contains(&self.playback_peak) {
+                    let gain = 0.03 / self.playback_peak;
+                    for (dst, sample) in scaled.iter_mut().zip(frame) {
+                        *dst = sample * gain;
+                    }
+                    &scaled[..]
+                } else {
+                    frame
+                }
+            } else {
+                frame
+            };
+            let voice = self.detector.predict(detection).is_voice();
             self.processed = end;
+            let previous_group = self.speech_group;
+            self.observe_voice(voice);
+            if playback && self.speech_group != previous_group {
+                // A new speaker or clip may be much quieter after a pause.
+                self.playback_peak = 0.0;
+                self.detector = Detector::default();
+            }
             if self.endpoint.push(voice) {
                 // In uninterrupted speech split at the quietest nearby frame. Reprocess the
                 // retained suffix as part of the next phrase without feeding the detector twice.
@@ -495,13 +756,12 @@ impl Typing {
                     end
                 };
                 let audio = self.pending.drain(..cut).collect();
-                let endpoint =
-                    std::mem::replace(&mut self.endpoint, Endpoint::for_settings(&self.settings));
+                let endpoint = std::mem::replace(&mut self.endpoint, self.initial.clone());
                 self.processed = end - cut;
                 self.endpoint.frames = self.processed / FRAME_SIZE;
                 self.endpoint.voice = self.endpoint.frames;
                 if endpoint.voice >= MIN_VOICE_FRAMES {
-                    emit(self, audio)?;
+                    return Ok(Some(audio));
                 }
             } else if self.endpoint.voice == 0 && end > FRAME_SIZE * PRE_CONTEXT_FRAMES {
                 let drop = end - FRAME_SIZE * PRE_CONTEXT_FRAMES;
@@ -509,12 +769,12 @@ impl Typing {
                 self.processed -= drop;
             }
         }
-        Ok(())
+        Ok(None)
     }
 
-    fn flush(&mut self, emit: impl FnOnce(&mut Self, Vec<f32>) -> Result<()>) -> Result<()> {
+    fn flush(&mut self, cancelled: &AtomicBool) -> Result<Option<Vec<f32>>> {
         let audio = std::mem::take(&mut self.pending);
-        if self.cancelled.load(Ordering::Acquire) {
+        if cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
         }
         let tail = &audio[self.processed..];
@@ -523,14 +783,13 @@ impl Typing {
             last[..tail.len()].copy_from_slice(tail);
             self.endpoint.push(self.detector.predict(last).is_voice());
         }
-        if self.endpoint.voice >= MIN_VOICE_FRAMES {
-            self.endpoint = Endpoint::for_settings(&self.settings);
-            self.processed = 0;
-            emit(self, audio)?;
-        }
-        Ok(())
+        self.processed = 0;
+        let endpoint = std::mem::replace(&mut self.endpoint, self.initial.clone());
+        Ok((endpoint.voice >= MIN_VOICE_FRAMES).then_some(audio))
     }
+}
 
+impl Typing {
     fn capture(
         &mut self,
         core: &Weak<Core>,
@@ -609,7 +868,7 @@ impl Typing {
         Ok(())
     }
 
-    fn write_transcript(&mut self, core: &Core, transcript: String) -> Result<()> {
+    fn write_transcript(&mut self, core: &Core, transcript: String, destination: &super::destination::Destination, profile: super::profile::Profile) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
         }
@@ -628,19 +887,42 @@ impl Typing {
             &self.variants,
             &self.cancelled,
             continuation,
-            &self.output.text,
         );
         if let Some(code) = failure.filter(|_| !self.warned) {
             self.warned = true;
             core.notify("error", code);
         }
-        let target = self.target;
         let cancelled = Arc::clone(&self.cancelled);
+        let text = self.output.apply_profile(text, profile, &self.settings);
         // Each phrase is pasted whole (the clipboard comes back after): typing it as Unicode
         // key events garbles text in some editors, e.g. Windows 11 Notepad repeats one letter.
         let owner = core.clipboard_owner()?;
+        #[cfg(windows)]
+        if !text.is_empty() {
+            if let Some(hint) = core.spelling_hint(destination, &self.settings, &text, self.output.text.is_empty()) {
+                let sep = separator(&self.output.text, &text);
+                let original = format!("{sep}{text}");
+                let corrected = format!("{sep}{}", hint.text);
+                let applied = destination.paste(owner, &original, false, &cancelled, Some(&corrected),
+                    || core.hint_valid(destination, &self.settings, &hint))?;
+                if applied {
+                    if hint.draft.is_none() {
+                        destination.corrected.store(true, Ordering::Release);
+                        if self.output.before_profile.is_none() {
+                            self.output.before_profile = Some(format!("{}{original}", self.output.text));
+                        }
+                    }
+                    self.output.text.push_str(&corrected);
+                } else {
+                    self.output.text.push_str(&original);
+                }
+                return Ok(());
+            }
+        }
         self.append(&text, |chunk| {
-            inject::inject(owner, target, chunk, OutputMode::Paste, false, &cancelled)
+            destination.paste(owner, chunk, false, &cancelled,
+                #[cfg(windows)] None,
+                #[cfg(windows)] || true).map(|_| ())
         })
     }
 

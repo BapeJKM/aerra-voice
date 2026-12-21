@@ -13,6 +13,9 @@ The downloader pins each file to a repository revision and verifies its SHA-256 
   [Parakeet Redux](https://huggingface.co/moondream/parakeet-redux) by Moondream / M87 Labs,
   derived from [NVIDIA Parakeet TDT V3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3).
   The weights are under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+- [GigaAM Multilingual v2](https://huggingface.co/ai-sage/GigaAM-Multilingual-v2) by ai-sage (SberDevices),
+  MIT, through [mercxry's sherpa-onnx e2e INT8 export](https://huggingface.co/mercxry/sherpa-onnx-gigaam-multilingual-v2-e2e-int8).
+  21 languages, no Ukrainian; it picks the language itself and returns cased, punctuated text.
 - Ultra uses [mldecode's INT8 ONNX conversion](https://huggingface.co/mldecode/parakeet-ultra-onnx-int8).
   Redux uses [eschmidbauer's ONNX conversion](https://huggingface.co/eschmidbauer/parakeet-redux-onnx),
   [Codyfederer's sherpa-onnx packaging](https://huggingface.co/Codyfederer/sherpa-onnx-nemo-parakeet-redux)

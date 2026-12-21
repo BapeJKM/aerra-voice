@@ -1,9 +1,11 @@
+import { picker } from "../picker.js";
 import { h, formatBytes } from "../dom.js";
 import { invoke, bufferedEvents } from "../ipc.js";
 import { t, getLanguage, modelName } from "../i18n.js";
 
 export function recommendedModel(model, hardware) {
-  if (model.id === "ribbon-1") return true;
+  // Ribbon and GigaAM run well on any computer; GigaAM is the most accurate on Russian and English.
+  if (model.id === "ribbon-1" || model.id === "gigaam-ml-2") return true;
   if (!hardware) return model.recommended;
   if (!model.id.startsWith("edit-")) {
     return model.id === hardware.recognition ||
@@ -20,10 +22,20 @@ export async function setupModels(app) {
   const progress = h("progress", { max: 1, hidden: true });
   const start = h("button.btn.primary", { type: "button", disabled: true });
   const skip = h("button.btn", { type: "button" }, t("setup_skip"));
-  const speech = h("select");
-  const editor = h("select");
+  function modelChoice(label) {
+    const field = { value:"" };
+    const menu = picker({label:t(label),options:[],wholeRows:true,onChange:value=>{
+      field.value=value;
+      refresh();
+    }});
+    const button=menu.el.querySelector("button");
+    button.disabled=true;
+    return Object.assign(field,{menu,button});
+  }
+  const speech = modelChoice("s_engine");
+  const editor = modelChoice("ai_cleanup");
   const size = n => formatBytes(n, getLanguage());
-  const field = (label, el) => h("label.setup-field", null, t(label), el);
+  const field = (label, el) => h("div.setup-field", null, t(label), el.menu.el);
   dialog.append(h("h1", {id:"setup-heading"}, t("choose_local")), h("p", null,t("setup_intro")),
     h("p.setup-device",null, [hardware.gpu, hardware.threads + " " + t("setup_threads"), Math.round(hardware.ram_mb/1024)+"\u00a0GB\u00a0RAM"].filter(Boolean).join(" · ")),
     field("s_engine",speech), field("ai_cleanup",editor),
@@ -33,9 +45,9 @@ export async function setupModels(app) {
   const events = bufferedEvents();
   let models = [], busy = false, current = null, total = 0, finished = 0;
   let queue = [];
-  function close() { events.dispose(); dialog.close(); dialog.remove(); }
+  function close() { speech.menu.close(); editor.menu.close(); events.dispose(); dialog.close(); dialog.remove(); }
   function toggle(value) {
-    busy = speech.disabled = editor.disabled = value;
+    busy = speech.button.disabled = editor.button.disabled = value;
     progress.hidden = !value;
     skip.textContent = t(value ? "cancel" : "setup_skip");
     start.disabled = value || !speech.value;
@@ -103,16 +115,18 @@ export async function setupModels(app) {
     await events.ready();
     models=await invoke("list_models");
     if (!dialog.isConnected) return;
-    for (const m of models) {
-      const isEditor=m.id.startsWith("edit-");
-      const recommended=recommendedModel(m, hardware);
-      const option=h("option", {value:m.id}, [modelName(m.id),m.installed?t("setup_active"):size(m.size_bytes),recommended?t("recommended"):null].filter(Boolean).join(" · "));
-      (isEditor?editor:speech).append(option);
+    function fill(field, editing, preferred) {
+      const options=models.filter(m=>m.id.startsWith("edit-")===editing).map(m=>({
+        value:m.id, label:modelName(m.id),
+        hint:[m.installed?t("setup_active"):size(m.size_bytes),recommendedModel(m,hardware)?t("recommended"):null]
+          .filter(Boolean).join(" · ")
+      }));
+      if (editing) options.push({value:"",label:t("setup_opt")});
+      field.value=options.some(o=>o.value===preferred) ? preferred : editing ? "" : options[0]?.value || "";
+      field.menu.setOptions(options,field.value);
     }
-    editor.append(h("option",{value:""},t("setup_opt")));
-    speech.value=hardware.recognition;
-    editor.value=hardware.ram_mb<6144?"":hardware.editor;
-    speech.onchange=editor.onchange=refresh;
+    fill(speech,false,hardware.recognition);
+    fill(editor,true,hardware.ram_mb<6144?"":hardware.editor);
     events.flush();
     refresh();
   } catch(e){fail(e);}

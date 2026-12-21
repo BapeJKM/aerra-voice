@@ -36,6 +36,15 @@ pub struct Item {
     /// Entries saved before this field get one from `kind` and `audio_ms` when loaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<String>,
+    /// The recognized text before AI cleanup changed it, kept to judge the cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub correction_scope: Option<[String; 2]>,
+    /// Live translations of one draft in the Translate window share a group; a newer one replaces
+    /// the older, so history keeps the finished text, not every pause.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
 }
 
 /// Actions that come from speaking, the ones Home's word counts are about.
@@ -60,6 +69,9 @@ impl Item {
             detected: None,
             style: None,
             action: Some("dictation".into()),
+            raw_text: None,
+            correction_scope: None,
+            group: None,
         }
     }
 
@@ -106,7 +118,19 @@ pub struct Stats {
     pub dictations_total: usize,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Retention {
+    #[default]
+    Forever,
+    Day,
+    Week,
+    Month,
+}
+
 pub struct History {
+    retention: Retention,
+    dirty: bool,
     path: PathBuf,
     items: Vec<Item>,
     retry_from: Option<PathBuf>,
@@ -115,6 +139,8 @@ pub struct History {
 impl History {
     pub fn pending(root: &Path, legacy: &Path) -> Self {
         Self {
+            retention: Retention::Forever,
+            dirty: false,
             path: root.join("history.jsonl"),
             items: Vec::new(),
             retry_from: Some(legacy.to_owned()),
@@ -147,6 +173,8 @@ impl History {
             item.action = Some(item.action().to_owned());
         }
         let mut history = Self {
+            retention: Retention::Forever,
+            dirty: false,
             path,
             items,
             retry_from: None,
@@ -166,20 +194,78 @@ impl History {
         if let Some(legacy) = &self.retry_from {
             let mut loaded = Self::open(self.path.parent().unwrap(), legacy)?;
             loaded.items.append(&mut self.items);
-            loaded.trim();
+            loaded.retention = self.retention;
             *self = loaded;
         }
         Ok(())
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.items.len()
+    }
+
     pub fn recent(&self, limit: usize) -> Vec<Item> {
-        self.items.iter().rev().take(limit).cloned().collect()
+        self.page(0, limit)
+    }
+
+    pub fn page(&self, offset: usize, limit: usize) -> Vec<Item> {
+        self.items.iter().rev().skip(offset).take(limit).cloned().collect()
+    }
+
+    pub fn translations(&self) -> impl Iterator<Item = &Item> {
+        self.items.iter().rev().filter(|i| i.kind.as_deref() == Some("translation")
+            && i.source_text.is_some() && i.target.is_some())
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn delivered(&self, id: &str) -> Option<&str> {
+        self.items.iter().find(|item| item.id == id && !item.paste_failed && item.action() == "dictation")
+            .map(|item| item.text.as_str())
+    }
+
+    #[cfg(all(windows, feature = "desktop"))]
+    pub(crate) fn correction_source(&self, id: &str) -> Option<&Item> {
+        self.items.iter().find(|i| i.id == id && i.correction_scope.is_some()
+            && !i.paste_failed && i.kind.is_none() && i.action() == "dictation")
+    }
+
+    pub fn translation(&self, id: &str) -> Option<Item> {
+        self.translations().find(|i| i.id == id).cloned()
+    }
+
+    pub fn refresh(&mut self) -> io::Result<()> {
+        self.expire(self.retention)
+    }
+
+    pub fn expire(&mut self, retention: Retention) -> io::Result<()> {
+        self.retention = retention;
+        self.reload()?;
+        if retention != Retention::Forever {
+            let count = self.items.len();
+            self.trim();
+            if count != self.items.len() {
+                self.dirty = true;
+            }
+        }
+        if self.dirty {
+            self.save()?;
+            self.dirty = false;
+        }
+        Ok(())
     }
 
     pub fn append(&mut self, item: Item) -> io::Result<()> {
+        if let Some(group) = &item.group {
+            // Requests can finish out of order: an entry started after this one already holds the
+            // newer text of the draft, so this one is dropped.
+            if self.items.iter().any(|old| old.group.as_ref() == Some(group) && old.ts > item.ts) {
+                return Ok(());
+            }
+            self.items.retain(|old| old.group.as_ref() != Some(group));
+        }
         self.items.push(item);
-        self.trim();
         self.reload()?;
+        self.trim();
         self.save()
     }
 
@@ -230,8 +316,25 @@ impl History {
     }
 
     fn trim(&mut self) {
-        let overflow = self.items.len().saturating_sub(MAX_ITEMS);
-        self.items.drain(..overflow);
+        let days = match self.retention {
+            Retention::Forever => 0,
+            Retention::Day => 1,
+            Retention::Week => 7,
+            Retention::Month => 30,
+        };
+        let cutoff = Local::now().timestamp() as f64 - days as f64 * 86400.0;
+        let mut excess = self.items.iter().filter(|i| i.kind.as_deref() != Some("translation"))
+            .count().saturating_sub(MAX_ITEMS);
+        self.items.retain(|i| {
+            if i.kind.as_deref() == Some("translation") {
+                days == 0 || i.ts >= cutoff
+            } else if excess > 0 {
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
 
     fn save(&self) -> io::Result<()> {
@@ -265,6 +368,65 @@ fn import_legacy(data: &str) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quick_pages_count_only_restorable_translations() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = History::open(dir.path(), dir.path()).unwrap();
+        for word in ["old", "new"] {
+            let item = Item::translation(word.into(), "Salut".into(), "English".into(),
+                None, "chat".into(), Engine::Openrouter, "quick");
+            h.append(item.clone()).unwrap();
+            h.append(Item::new("private".into(), Engine::Local)).unwrap();
+            h.items.push(Item { source_text: None, ..item });
+        }
+        let mut items = h.translations();
+        assert_eq!(items.next().unwrap().text, "new");
+        assert_eq!(items.next().unwrap().text, "old");
+        assert!(items.next().is_none());
+    }
+
+    #[test]
+    fn translations_outlive_the_dictation_cap_and_expire_only_by_choice() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut h = History::open(dir.path(), dir.path()).unwrap();
+        let mut old = Item::translation("Hi".into(), "Salut".into(), "English".into(),
+            None, "chat".into(), Engine::Openrouter, "quick");
+        old.ts -= 8.0 * 86400.0;
+        let id = old.id.clone();
+        h.append(old).unwrap();
+        h.items.extend((0..501).map(|_| Item::new("x".into(), Engine::Local)));
+        h.append(Item::new("last".into(), Engine::Local)).unwrap();
+        assert_eq!(h.page(500, 1)[0].id, id);
+        h.expire(Retention::Month).unwrap();
+        assert_eq!(h.translation(&id).unwrap().text, "Hi");
+        h.expire(Retention::Week).unwrap();
+        let h = History::open(dir.path(), dir.path()).unwrap();
+        assert!(h.translation(&id).is_none());
+        assert_eq!(h.recent(600).len(), 500);
+    }
+
+    #[test]
+    fn a_live_draft_keeps_one_entry_per_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut history = History::open(dir.path(), dir.path()).unwrap();
+        let live = |text: &str, group: Option<&str>| Item {
+            group: group.map(str::to_owned),
+            ..Item::translation(text.into(), text.into(), "German".into(), None, "chat".into(), Engine::Openrouter, "quick")
+        };
+        history.append(live("Hallo", Some("g1"))).unwrap();
+        history.append(live("Hallo Welt", Some("g1"))).unwrap();
+        history.append(live("Neu", Some("g2"))).unwrap();
+        history.append(live("Enter", None)).unwrap();
+        history.append(live("Enter", None)).unwrap();
+        let texts: Vec<_> = History::open(dir.path(), dir.path()).unwrap().recent(10).into_iter().map(|i| i.text).collect();
+        assert_eq!(texts, ["Enter", "Enter", "Neu", "Hallo Welt"]);
+        // A slower reply to an older request of the draft never replaces the newer entry.
+        let stale = Item { ts: 1.0, ..live("Hallo", Some("g1")) };
+        history.append(stale).unwrap();
+        let texts: Vec<_> = history.recent(10).into_iter().map(|i| i.text).collect();
+        assert_eq!(texts, ["Enter", "Enter", "Neu", "Hallo Welt"]);
+    }
 
     #[test]
     fn old_entries_get_an_action_and_only_speech_counts_as_words() {

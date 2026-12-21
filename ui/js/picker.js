@@ -10,10 +10,10 @@ const PIN = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 
 let uid = 0;
 
 /**
- * @param {{ label: string, value: string|null, options: Option[], onChange: (v: string|null) => void, onReselect?: (v: string|null) => void,
+ * @param {{ footer?: HTMLElement, wholeRows?: boolean, label: string, value: string|null, options: Option[], onChange: (v: string|null) => void, onReselect?: (v: string|null) => void,
  *           search?: boolean, width?: number, onOpen?: Function, custom?: Function, placeholder?: string, buttonLabel?: Function,
  *           pin?: { isPinned: (v: string) => boolean, locked?: (v: string) => boolean, toggle: (v: string) => void } }} cfg
- * Option: { value, label, hint?, pinnable? } or { separator: true }.
+ * Option: { value, label, hint?, pinnable?, disabled? }, { separator: true } or { heading: string } (a group title).
  * pin adds a pin button to every option with pinnable !== false. toggle must call setOptions with the
  * new order; the open list keeps its search, scroll and highlighted language.
  */
@@ -37,15 +37,22 @@ export function picker(cfg) {
   const searchInput = cfg.search
     ? h("input.picker-search", { type: "search", placeholder: cfg.placeholder || t("history_search"), "aria-label": cfg.placeholder || t("history_search"), oninput: () => render() })
     : null;
-  const panel = h("div.picker-panel", { hidden: true, onkeydown: onKey }, searchInput, list);
+  const panel = h("div.picker-panel", { hidden: true, onkeydown: onKey }, searchInput, list, cfg.footer);
+  if (cfg.footer) {
+    panel.addEventListener("focusout", e => {
+      if (e.relatedTarget && !el.contains(e.relatedTarget)) close();
+    });
+  }
   if (cfg.width) panel.style.width = cfg.width + "px";
   const el = h("div.picker", null, btn, panel);
 
-  function selectable() { return options.filter((o) => !o.separator); }
+  // Separators and group titles are never chosen or highlighted.
+  const inert = (o) => o.separator || o.heading;
+  function selectable() { return options.filter((o) => !inert(o)); }
 
   function syncLabel() {
     const cur = selectable().find((o) => o.value === value);
-    labelEl.textContent = cur ? (cfg.buttonLabel?.(cur) ?? cur.label) : "…";
+    labelEl.textContent = cur ? (cfg.buttonLabel?.(cur) ?? cur.label) : cfg.emptyLabel ?? "…";
     btn.title = cur ? cur.label : "";
   }
 
@@ -60,20 +67,22 @@ export function picker(cfg) {
     active = -1;
     list.replaceChildren(...shown.map((o, i) => {
       if (o.separator) return h("li.picker-sep", { role: "separator" });
+      if (o.heading) return h("li.picker-group", { role: "presentation" }, o.heading);
       const li = h("li.picker-option", {
         role: "option", title: o.label === o.value ? o.label : [o.label, o.value].filter(Boolean).join(" · "), id: `${id}-${i}`, "aria-selected": String(o.value === value),
         onmousedown: (e) => e.preventDefault(),
-        onclick: () => choose(o),
-        onmousemove: () => setActive(i, false),
+        "aria-disabled": o.disabled ? "true" : null,
+        onclick: () => { if (!o.disabled) choose(o); },
+        onmousemove: () => { if (!o.disabled) setActive(i, false); },
       }, h("span.picker-text", null, o.label), o.hint ? h("span.picker-hint", null, o.hint) : null);
       if (o.value === value) li.insertAdjacentHTML("beforeend", CHECK);
       if (cfg.pin && o.pinnable !== false) li.append(pinButton(o));
       return li;
     }));
-    if (!shown.some((o) => !o.separator) && !panel.dataset.status) list.append(h("li.picker-empty", null, t("history_no_results")));
-    const sel = shown.findIndex(o => !o.separator && (q ? o.value === searchInput.value.trim() : o.value === value));
-    const keep = previous ? shown.findIndex(o => !o.separator && o.value === previous.value) : -1;
-    setActive(keep >= 0 ? keep : sel >= 0 ? sel : shown.findIndex(o => !o.separator), !pinning);
+    if (!shown.some((o) => !inert(o)) && !panel.dataset.status) list.append(h("li.picker-empty", null, t("history_no_results")));
+    const sel = shown.findIndex(o => !inert(o) && !o.disabled && (q ? o.value === searchInput.value.trim() : o.value === value));
+    const keep = previous ? shown.findIndex(o => !inert(o) && !o.disabled && o.value === previous.value) : -1;
+    setActive(keep >= 0 ? keep : sel >= 0 ? sel : shown.findIndex(o => !inert(o) && !o.disabled), !pinning);
   }
 
   /** Pins or unpins an option without choosing it. The last pinned language cannot be unpinned. */
@@ -123,17 +132,27 @@ export function picker(cfg) {
     let i = active;
     for (let n = 0; n < shown.length; n++) {
       i = (i + step + shown.length) % shown.length;
-      if (!shown[i].separator) { setActive(i, true); return; }
+      if (!inert(shown[i]) && !shown[i].disabled) { setActive(i, true); return; }
     }
   }
 
   function onKey(e) {
     if (e.isComposing) return;
+    if (cfg.footer && e.key !== "Escape") {
+      if (cfg.footer.contains(e.target)) {
+        if (e.key === "Tab" && e.shiftKey && e.target === cfg.footer.querySelector("button:enabled")) {
+          e.preventDefault();
+          list.focus({ preventScroll: true });
+        }
+        return;
+      }
+      if (e.key === "Tab" && !e.shiftKey && cfg.footer.querySelector("button:enabled")) return;
+    }
     if (e.key === "ArrowDown") { e.preventDefault(); move(1); }
     else if (e.key === "ArrowUp") { e.preventDefault(); move(-1); }
     else if (e.key === "Home") { e.preventDefault(); setActive(-1, false); move(1); }
     else if (e.key === "End") { e.preventDefault(); setActive(-1, false); active = 0; move(-1); }
-    else if (e.key === "Enter") { e.preventDefault(); const o = shown[active]; if (o && !o.separator) choose(o); }
+    else if (e.key === "Enter") { e.preventDefault(); const o = shown[active]; if (o && !inert(o) && !o.disabled) choose(o); }
     else if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); close(); btn.focus(); }
     else if (e.key === "Tab") close();
   }
@@ -151,7 +170,7 @@ export function picker(cfg) {
   function onOutside(e) { if (!el.contains(e.target)) close(); }
 
   function open() {
-    if (!panel.hidden) return;
+    if (!panel.hidden || btn.getAttribute("aria-disabled") === "true") return;
     cfg.onOpen?.();
     panel.hidden = false;
     btn.setAttribute("aria-expanded", "true");
@@ -162,17 +181,42 @@ export function picker(cfg) {
     panel.removeAttribute("data-up");
     panel.style.maxHeight = "";
     const b = btn.getBoundingClientRect();
-    panel.style.right = Math.min(0, b.right - panel.offsetWidth - 10) + "px";
-    const top = document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-    const below = window.innerHeight - b.bottom - 14;
+    // A modal clips the menu even when the viewport has plenty of room.
+    const dialog = btn.closest("dialog[open]")?.getBoundingClientRect();
+    // Right-aligned to the button. If that crosses the left edge of the window or of its modal,
+    // left-aligned to the button instead, and never past that edge.
+    const edge = Math.max(0, dialog?.left ?? 0) + 10;
+    const rightEdge = Math.min(window.innerWidth, dialog?.right ?? window.innerWidth) - 10;
+    panel.style.maxWidth = Math.max(0, rightEdge - edge) + "px";
+    const width = panel.offsetWidth;
+    const left = Math.max(edge, Math.min(rightEdge - width, b.right - width >= edge ? b.right - width : b.left));
+    panel.style.left = "auto";
+    panel.style.right = (el.getBoundingClientRect().right - width - left) + "px";
+    const top = dialog ? Math.max(0, dialog.top) : btn.closest(".quick-actions") ? 0
+      : document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
+    const actions = btn.closest(".quick-head")?.closest(".quick")?.querySelector(".quick-actions");
+    const bottom = Math.min(window.innerHeight, dialog?.bottom ?? window.innerHeight,
+      actions?.getBoundingClientRect().top ?? window.innerHeight);
+    const below = bottom - b.bottom - 14;
     const above = b.top - top - 14;
     const need = cfg.onOpen ? 360 : panel.getBoundingClientRect().height;
     const up = need > below && above > below;
     if (up) panel.setAttribute("data-up", "");
-    panel.style.maxHeight = Math.max(160, Math.min(360, up ? above : below)) + "px";
+    panel.style.maxHeight = Math.max(0, Math.min(360, up ? above : below)) + "px";
+    fitRows();
     if (active >= 0) setActive(active, true);
     (searchInput || list).focus({ preventScroll: true });
     document.addEventListener("mousedown", onOutside, true);
+  }
+
+  function fitRows() {
+    // A flat list of uniform options can end at a row boundary.
+    if (cfg.wholeRows && list.scrollHeight > list.clientHeight) {
+      const height = list.querySelector(".picker-option")?.offsetHeight;
+      const style = getComputedStyle(list);
+      const space = list.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
+      if (height && space >= height) panel.style.maxHeight = (panel.offsetHeight - space % height) + "px";
+    }
   }
 
   function close() {
@@ -185,7 +229,7 @@ export function picker(cfg) {
 
   syncLabel();
   return {
-    el, close,
+    el, close, syncLabel,
     setStatus(message) {
       if (message) panel.dataset.status = message;
       else delete panel.dataset.status;
@@ -197,7 +241,7 @@ export function picker(cfg) {
       options = next;
       value = nextValue;
       syncLabel();
-      if (!panel.hidden) render(true);
+      if (!panel.hidden) { render(true); fitRows(); }
     },
   };
 }

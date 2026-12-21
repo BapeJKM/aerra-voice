@@ -1,8 +1,31 @@
+#[cfg(windows)]
+pub mod captions;
+#[cfg(windows)]
+pub(crate) mod caption_window;
+#[cfg(windows)]
+mod caption_memory;
+#[cfg(windows)]
+mod caption_history;
+#[cfg(windows)]
+mod study;
+#[cfg(windows)]
+mod prompt_field;
 mod commands;
 mod core;
+#[cfg(windows)]
+mod context;
+#[cfg(windows)]
+mod corrections;
+mod destination;
+mod profile;
+#[cfg(windows)]
+pub(crate) mod navigation;
 mod editor;
+mod local_translation;
 mod hardware;
 mod live_typing;
+#[cfg(windows)]
+pub(crate) mod layout;
 mod shell;
 mod tray;
 #[cfg(windows)]
@@ -41,6 +64,15 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            #[cfg(windows)]
+            if matches!(window.label(), "captions" | "caption-ink") {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    caption_window::close(window.app_handle(), None);
+                } else if matches!(event, WindowEvent::Destroyed) {
+                    caption_window::close(window.app_handle(), None);
+                }
+            }
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
@@ -49,6 +81,28 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
+            #[cfg(windows)]
+            caption_window::caption_status,
+            #[cfg(windows)]
+            caption_window::caption_keep,
+            #[cfg(windows)]
+            caption_window::caption_log,
+            #[cfg(windows)]
+            study::study_languages,
+            #[cfg(windows)]
+            study::study_translate,
+            #[cfg(windows)]
+            study::study_words,
+            #[cfg(windows)]
+            caption_window::speak_caption,
+            #[cfg(windows)]
+            caption_window::list_caption_apps,
+            #[cfg(windows)]
+            caption_window::start_captions,
+            #[cfg(windows)]
+            caption_window::control_captions,
+            #[cfg(windows)]
+            caption_window::caption_layout,
             commands::get_settings,
             commands::update_settings,
             commands::get_status,
@@ -69,9 +123,14 @@ pub fn run() {
             commands::capture_hotkey,
             commands::capture_key,
             commands::cancel_capture,
+            commands::reopen_translation,
+            #[cfg(windows)]
+            commands::corrections,
             commands::get_history,
             commands::delete_history_item,
             commands::clear_history,
+            commands::translation_cache_size,
+            commands::clear_translation_cache,
             commands::get_stats,
             commands::copy_text,
             commands::start_dictation,
@@ -91,6 +150,14 @@ pub fn run() {
             commands::set_default_voice,
             commands::speak_text,
             commands::quick_translate,
+            #[cfg(windows)]
+            layout::quick::quick_layout_suggest,
+            #[cfg(windows)]
+            layout::quick::quick_layout_applied,
+            commands::lookup_term,
+            commands::alternatives_available,
+            commands::translation_options,
+            commands::ipa_text,
             commands::close_quick,
         ])
         .build(tauri::generate_context!())

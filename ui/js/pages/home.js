@@ -58,8 +58,9 @@ export function homePage(app) {
       s.engine_ready ? null : h("div.notice", { role: "alert" },
         icon("alert"),
         h("p", null, t(s.not_ready_key)),
-        h("button.btn.small.primary", { type: "button", onclick: () => app.go("settings/engine") },
-          t(s.not_ready_key === "model_missing" ? "fix_model" : "fix_key"))),
+        s.not_ready_key === "model_checking" ? null :
+          h("button.btn.small.primary", { type: "button", onclick: () => app.go("settings/engine") },
+            t(s.engine === "local" ? "fix_model" : "fix_key"))),
     ].filter(Boolean));
   }
 
@@ -79,8 +80,12 @@ export function homePage(app) {
   }
 
   let filter = localStorage.getItem(FILTER_KEY) in FILTERS ? localStorage.getItem(FILTER_KEY) : "all";
+  let recentRequest = 0;
   async function renderRecent() {
-    const all = await invoke("get_history", { limit: 500 });
+    const request = ++recentRequest;
+    // Home displays five rows. Only action filters need to search the wider history.
+    const all = await invoke("get_history", { limit: filter === "all" ? 5 : 500 });
+    if (request !== recentRequest) return;
     const items = all.filter(FILTERS[filter]).slice(0, 5);
     recentList.replaceChildren(items.length
       ? dictationList(app, items, { onDelete: refresh })

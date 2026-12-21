@@ -19,17 +19,17 @@
     </header>
     <div class="editor">
       <textarea id="input" class="quick-input" rows="3" spellcheck="true"></textarea>
+      <div id="source-tools" class="quick-tools"></div>
     </div>
     <div id="result" class="quick-result" aria-live="polite" hidden>
       <span class="quick-announcement" id="announcement"></span>
       <textarea id="output" class="quick-output" readonly spellcheck="false" rows="3"></textarea>
-      <footer class="quick-foot">
-        <span id="detected" class="quick-detected"></span>
-        <span id="tools" class="quick-tools"></span>
-      </footer>
+      <span id="detected" class="quick-detected" hidden></span>
+      <div id="tools" class="quick-tools"></div>
     </div>
     <div class="quick-actions">
-      <p id="hint" class="quick-hint"></p>
+      <div id="utilities" class="quick-utilities"></div>
+      <p id="hint" class="quick-hint" role="status"></p>
       <button id="submit" class="btn primary" type="button" disabled></button>
     </div>
     <span id="resize" class="resize" aria-hidden="true">

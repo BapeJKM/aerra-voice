@@ -12,15 +12,17 @@ pub enum FocusKind {
     /// A writable field. `selection_len` is the field's own selection when it has a TextPattern.
     Editable { selection_len: Option<usize> },
     ReadOnly,
+    Protected,
     /// Nothing readable (WhatsApp's WinUI/WebView2 bridge): treated as the user's field.
     Unknown,
 }
 
-/// "Translate" may replace; "Show translation" only shows the popup.
+/// "Translate" may replace; "Show translation" opens the editor without replacing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Mode {
     Translate,
     Show,
+    Prompt(usize),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -34,6 +36,7 @@ pub enum Next {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Output {
     Replace,
+    Quick,
     Popup { can_replace: bool },
 }
 
@@ -48,6 +51,7 @@ pub fn decide(kind: &FocusKind, mode: Mode, copied: Option<String>) -> Next {
         // the field (a Telegram message selected while the caret stays in the input).
         (Some(text), FocusKind::Editable { selection_len: Some(0) }) => Next::Use { text, from_field: false },
         (Some(text), FocusKind::Editable { .. } | FocusKind::Unknown) => Next::Use { text, from_field: true },
+        (_, FocusKind::Protected) => Next::AskToSelect,
         (Some(text), FocusKind::ReadOnly) => Next::Use { text, from_field: false },
         (None, FocusKind::Editable { .. } | FocusKind::Unknown) if mode == Mode::Translate => {
             Next::SelectAllThenCopy
@@ -71,6 +75,9 @@ pub fn check_length(text: &str) -> Result<(), &'static str> {
 
 /// Replace in place only for the user's own text, in the same window, into the chosen target.
 pub fn output_decision(mode: Mode, from_field: bool, target: &Target, same_window: bool) -> Output {
+    if mode == Mode::Show {
+        return Output::Quick;
+    }
     match target {
         // Already in the target language: the user is reading, not writing.
         Target::Reverse(_) | Target::NoOther => Output::Popup { can_replace: false },
@@ -81,7 +88,7 @@ pub fn output_decision(mode: Mode, from_field: bool, target: &Target, same_windo
 
 /// Classify the focused element with COM UI Automation. Any failure is `Unknown`.
 #[cfg(windows)]
-pub fn focus_kind() -> FocusKind {
+pub fn focus_kind() -> (FocusKind, impl Fn() -> bool) {
     use windows::Win32::{
         System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
         UI::Accessibility::{
@@ -89,12 +96,17 @@ pub fn focus_kind() -> FocusKind {
             UIA_DocumentControlTypeId, UIA_EditControlTypeId, UIA_TextPatternId, UIA_ValuePatternId,
         },
     };
-    let probe = || -> windows::core::Result<FocusKind> {
+    let mut identity = None;
+    let mut probe = || -> windows::core::Result<FocusKind> {
         unsafe {
             // Already initialized on this thread is fine (S_FALSE or RPC_E_CHANGED_MODE).
             let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
             let uia: IUIAutomation = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
             let element = uia.GetFocusedElement()?;
+            if element.CurrentIsPassword()?.as_bool() {
+                return Ok(FocusKind::Protected);
+            }
+            identity = Some((uia, element.clone()));
             let control = element.CurrentControlType()?;
             let value = element.GetCurrentPatternAs::<IUIAutomationValuePattern>(UIA_ValuePatternId).ok();
             let text = element.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok();
@@ -120,17 +132,34 @@ pub fn focus_kind() -> FocusKind {
             Ok(FocusKind::Editable { selection_len })
         }
     };
-    probe().unwrap_or(FocusKind::Unknown)
+    let kind = probe().unwrap_or(FocusKind::Unknown);
+    // Compare the original field after clipboard waits. Never read its text to recheck it.
+    let still_safe = move || unsafe {
+        let Some((ui, original)) = &identity else { return false };
+        let Ok(current) = ui.GetFocusedElement() else { return false };
+        current.CurrentIsPassword().is_ok_and(|flag| !flag.as_bool())
+            && ui.CompareElements(original, &current).is_ok_and(|same| same.as_bool())
+    };
+    (kind, still_safe)
 }
 
 #[cfg(not(windows))]
-pub fn focus_kind() -> FocusKind {
-    FocusKind::Unknown
+pub fn focus_kind() -> (FocusKind, impl Fn() -> bool) {
+    (FocusKind::Unknown, || true)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protected_input_never_becomes_a_translation_or_a_select_all() {
+        for mode in [Mode::Translate, Mode::Show] {
+            for text in [None, copied("protected")] {
+                assert_eq!(decide(&FocusKind::Protected, mode, text), Next::AskToSelect);
+            }
+        }
+    }
 
     const FIELD: FocusKind = FocusKind::Editable { selection_len: Some(5) };
     const CARET_ONLY: FocusKind = FocusKind::Editable { selection_len: Some(0) };
@@ -243,9 +272,12 @@ mod tests {
     }
 
     #[test]
-    fn output_decision_show_mode_always_popup() {
-        assert_eq!(output_decision(Mode::Show, true, &same(), true), Output::Popup { can_replace: true });
-        assert_eq!(output_decision(Mode::Show, false, &same(), true), Output::Popup { can_replace: false });
+    fn show_opens_editor_without_replacement() {
+        for field in [true, false] {
+            for target in [same(), Target::Reverse("Russian".into())] {
+                assert_eq!(output_decision(Mode::Show, field, &target, true), Output::Quick);
+            }
+        }
     }
 
     #[test]

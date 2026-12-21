@@ -32,10 +32,14 @@ function append(el, children) {
 }
 
 /** Trusted static icon markup from icons.js. */
+const iconTemplates = new Map();
 export function icon(name) {
-  const span = document.createElement("span");
-  span.innerHTML = icons[name];
-  return /** @type {SVGElement} */ (span.firstElementChild);
+  if (!iconTemplates.has(name)) {
+    const span = document.createElement("span");
+    span.innerHTML = icons[name];
+    iconTemplates.set(name, span.firstElementChild);
+  }
+  return /** @type {SVGElement} */ (iconTemplates.get(name)?.cloneNode(true));
 }
 
 export function iconButton(name, label, onclick, extra = "") {
@@ -75,6 +79,10 @@ export function segmented(options, current, onchange, label) {
       },
     }, o.label));
   }
+  group.syncValue = value => {
+    selected = value;
+    mark(value);
+  };
   mark(selected);
   return group;
 }
