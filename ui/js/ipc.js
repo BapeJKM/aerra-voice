@@ -283,6 +283,7 @@ const mock = (() => {
     ["In spring it all starts again.", "Весной всё начинается сначала."],
   ];
   let speaking = 0;
+  let phraseTimers = [];
   let ccRows = [], keepLog = false;
   const archives = new Map();
   function previewLog({action, session, id, before, after, format, mode}) {
@@ -428,6 +429,7 @@ const mock = (() => {
       return { text: text.replace(/[^\n.!?]+/g, " Demo translation of this sentence").trim(), detected: "Russian", target };
     },
     stop_quick_translation: () => null,
+    quick_estimate: ({ chars }) => 900 + chars,
     keep_quick_translation: ({ text, translation, detected, target, group }) => {
       const id = crypto.randomUUID();
       if (!settings.save_history) return id;
@@ -607,7 +609,13 @@ const mock = (() => {
     },
     copy_text: ({ text }) => navigator.clipboard?.writeText(text),
     start_dictation: () => { recStart = Date.now(); locked = false; quick = false; setState("recording"); levelsOn(true); },
-    quick_dictation: () => { recStart = Date.now(); locked = false; quick = true; setState("recording"); levelsOn(true); },
+    quick_dictation: () => {
+      recStart = Date.now(); locked = false; quick = true; setState("recording"); levelsOn(true);
+      // Drafts of the open phrase, then the phrase itself, then silence until the user stops.
+      const words = "Я прочитал ваше предложение, сроки нам подходят.".split(" ");
+      phraseTimers = [2, 4, 6].map((n, i) => setTimeout(() => emit("quick_draft", { text: words.slice(0, n).join(" ") }), 1200 * (i + 1)));
+      phraseTimers.push(setTimeout(() => emit("quick_dictation", { text: words.join(" ") }), 4800));
+    },
     lock_dictation: () => {
       if (state !== "recording") return err("not_recording");
       if (settings.hotkey.mode !== "ptt") return;
@@ -618,6 +626,7 @@ const mock = (() => {
       if (state !== "recording") return;
       locked = false;
       levelsOn(false);
+      phraseTimers.forEach(clearTimeout);
       // Mock real-time factor 0.6: a 9 s recording takes about 5.4 s, enough to show the notice.
       const audio_ms = Date.now() - recStart;
       const eta_ms = Math.round(audio_ms * 0.6);
@@ -636,7 +645,7 @@ const mock = (() => {
         if (settings.save_history) emit("dictation_done", { item });
       }, Math.max(600, eta_ms));
     },
-    cancel_dictation: () => { locked = false; levelsOn(false); setState("idle"); },
+    cancel_dictation: () => { locked = false; levelsOn(false); phraseTimers.forEach(clearTimeout); setState("idle"); },
     set_pill_interactive: () => {},
     open_main_window: () => {},
     // ?mock-update in the URL pretends a newer version exists, to preview the update notice.

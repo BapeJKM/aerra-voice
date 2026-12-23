@@ -93,7 +93,12 @@ struct Capture {
     meter_samples: usize,
     meter_gain_db: f32,
     testing: bool,
+    /// When sound last arrived, or when the stream was opened.
+    last_data: Option<Instant>,
 }
+
+/// An open microphone delivers every 10 to 20 ms, silence too. Nothing for this long: the stream is dead.
+const STREAM_SILENT: Duration = Duration::from_millis(500);
 
 impl Capture {
     fn push(&mut self, data: impl AsRef<[f32]>) {
@@ -102,6 +107,7 @@ impl Capture {
 
     fn push_limited(&mut self, data: impl AsRef<[f32]>, limit: usize) {
         let mut data = data.as_ref();
+        self.last_data = Some(Instant::now());
         if let Some(recording) = &self.recording {
             data = &data[..data.len().min(limit.saturating_sub(recording.len()))];
         }
@@ -145,6 +151,11 @@ impl Capture {
     fn stop(&mut self) -> Vec<f32> {
         self.clear_meter();
         self.recording.take().unwrap_or_default()
+    }
+
+    /// Windows can stop a stream without an error, for example after sleep. The recording would stay empty.
+    fn stalled(&self) -> bool {
+        self.last_data.is_some_and(|at| at.elapsed() >= STREAM_SILENT)
     }
 
     fn clear_meter(&mut self) {
@@ -370,6 +381,7 @@ fn ensure_input<T>(
     state.preroll.clear();
     state.clear_meter();
     state.fallback = fallback;
+    state.last_data = Some(Instant::now());
     Ok(())
 }
 
@@ -453,6 +465,9 @@ fn capture_thread(
                 }
             }
             Request::Begin(reply) => {
+                if stream.is_some() && capture.lock().expect("capture lock").stalled() {
+                    stream = None;
+                }
                 let result = ensure_input(&mut stream, &capture, device.as_deref(), open);
                 if result.is_ok() {
                     lost_during_recording = false;
@@ -796,6 +811,16 @@ mod tests {
         let capture = state.lock().unwrap();
         assert!(!capture.fallback);
         assert!(capture.preroll.is_empty());
+    }
+
+    #[test]
+    fn a_stream_without_sound_is_noticed_before_the_next_recording() {
+        let mut capture = Capture::default();
+        assert!(!capture.stalled(), "nothing was opened yet");
+        capture.push([0.0; 160]);
+        assert!(!capture.stalled(), "silence is sound too");
+        capture.last_data = Instant::now().checked_sub(STREAM_SILENT);
+        assert!(capture.stalled());
     }
 
     #[test]

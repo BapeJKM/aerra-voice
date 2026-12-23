@@ -16,6 +16,8 @@ export const icons = {
   check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   trash: svg('<path d="M4.5 7h15M9.5 7V5h5v2M6.5 7l.8 12h9.4l.8-12"/>'),
   x: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  maximize: svg('<path d="M14 5h5v5M10 19H5v-5M19 5l-6 6M5 19l6-6"/>'),
+  restore: svg('<path d="M18.5 10.5h-5v-5M5.5 13.5h5v5M13.5 10.5l6-6M10.5 13.5l-6 6"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
   download: svg('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>'),
   search: svg('<circle cx="11" cy="11" r="6"/><path d="m20 20-4.5-4.5"/>'),

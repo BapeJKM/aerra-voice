@@ -1,5 +1,5 @@
 //! Keep the exact writable range alive while editing. An unreadable selection
-//! must never expand into a select-all, and focus changes cancel replacement.
+//! must never expand into a select-all. Another field or another text cancels the replacement.
 use windows::Win32::{
     System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED},
     UI::Accessibility::*,
@@ -16,7 +16,6 @@ pub struct Field {
     field: IUIAutomationElement,
     pattern: IUIAutomationTextPattern,
     selection: IUIAutomationTextRange,
-    input: IUIAutomationTextRange,
     whole: bool,
     pub text: String,
 }
@@ -89,78 +88,72 @@ impl Field {
                 field,
                 pattern,
                 selection,
-                input,
                 whole,
                 text,
             })
         }
     }
-    fn same(&self, expected: &IUIAutomationTextRange) -> Option<()> {
-        unsafe {
-            writable(&self.field)?;
-            if !self
-                .ui
-                .CompareElements(&self.field, &(self.focus)(&self.ui)?)
-                .ok()?
-                .as_bool()
-                || !expected.Compare(&selection(&self.pattern)?).ok()?.as_bool()
-                || self.input.GetText(READ).ok()?.to_string() != self.text
-                || (self.whole
-                    && !self
-                        .pattern
-                        .DocumentRange()
-                        .ok()?
-                        .Compare(&self.input)
-                        .ok()?
-                        .as_bool())
-            {
-                return None;
+    /// The user is still in the field that was read.
+    fn focused(&self) -> bool {
+        writable(&self.field).is_some()
+            && (self.focus)(&self.ui).is_some_and(|now| unsafe {
+                self.ui.CompareElements(&self.field, &now).is_ok_and(|same| same.as_bool())
+            })
+    }
+    fn holds(&self, range: Option<IUIAutomationTextRange>) -> bool {
+        range.and_then(|range| unsafe { range.GetText(READ).ok() }).is_some_and(|text| text.to_string() == self.text)
+    }
+    /// What the paste would replace still is the text that was read. Compares the text, not the ranges:
+    /// Chromium puts the ends of the same selection on other nodes, and a page that draws its field again
+    /// while the model works leaves the old range empty.
+    fn selected(&self) -> bool {
+        self.focused()
+            && if self.whole {
+                self.holds(unsafe { self.pattern.DocumentRange().ok() }) && self.holds(selection(&self.pattern))
+            } else {
+                selection(&self.pattern).is_some_and(|now| self.holds(Some(now.clone())) && !self.elsewhere(&now))
             }
-            Some(())
-        }
     }
-    /// The whole field is selected and still holds the text that was read. Compares the text: Chromium puts
-    /// the ends of the same selection on other nodes, so its ranges never compare as equal.
-    fn all_selected(&self) -> Option<()> {
-        unsafe {
-            writable(&self.field)?;
-            let same = self.ui.CompareElements(&self.field, &(self.focus)(&self.ui)?).ok()?.as_bool()
-                && self.pattern.DocumentRange().ok()?.GetText(READ).ok()?.to_string() == self.text
-                && selection(&self.pattern)?.GetText(READ).ok()?.to_string() == self.text;
-            same.then_some(())
-        }
+    /// The same word selected in another place: the first one is still there, and this is not it.
+    fn elsewhere(&self, now: &IUIAutomationTextRange) -> bool {
+        self.holds(Some(self.selection.clone()))
+            && !unsafe { self.selection.Compare(now) }.is_ok_and(|same| same.as_bool())
     }
-    pub fn select(&self) -> Option<()> {
-        self.same(&self.selection)?;
+    /// The error names what changed, for the log.
+    pub fn select(&mut self) -> Result<(), &'static str> {
+        if !self.focused() {
+            return Err("field_focus_changed");
+        }
         if !self.whole {
-            return Some(());
+            return if self.selected() { Ok(()) } else { Err("field_selection_changed") };
         }
-        unsafe {
-            self.input.Select().ok()?;
+        // The caret may have moved while the model worked: the whole field is replaced anyway.
+        let whole = unsafe { self.pattern.DocumentRange() }.map_err(|_| "field_text_changed")?;
+        if !self.holds(Some(whole.clone())) {
+            return Err("field_text_changed");
         }
+        if let Some(caret) = selection(&self.pattern) {
+            self.selection = caret;
+        }
+        unsafe { whole.Select() }.map_err(|_| "field_not_selected")?;
         let started = std::time::Instant::now();
-        loop {
-            if self.all_selected().is_some() {
-                return Some(());
-            }
+        while !self.selected() {
             if started.elapsed() > SELECTED {
-                return None;
+                return Err("field_not_selected");
             }
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
+        Ok(())
     }
     /// Asked once more right before the paste, without waiting: by then the answer is in the clipboard, and
     /// the user's own content comes back after a fixed time.
     pub fn ready(&self) -> bool {
-        if self.whole { self.all_selected() } else { self.same(&self.selection) }.is_some()
+        self.selected()
     }
     /// Give the caret back, also in a window that is no longer in front: a field left selected would
     /// lose its text to the next key.
     pub fn restore(&self) {
-        let left_selected = || unsafe {
-            Some(selection(&self.pattern)?.GetText(READ).ok()?.to_string() == self.text)
-        };
-        if self.whole && left_selected() == Some(true) {
+        if self.whole && self.holds(selection(&self.pattern)) {
             unsafe {
                 let _ = self.selection.Select();
             }
@@ -178,10 +171,19 @@ fn a_browser_field_is_replaced_as_a_whole() {
         let focus = ui.CreatePropertyCondition(UIA_HasKeyboardFocusPropertyId, &true.into()).ok()?;
         root.FindFirst(TreeScope_Descendants, &focus).ok()
     };
-    let field = Field::open(focused).expect("no readable field");
-    assert!(field.whole);
+    let mut field = Field::open(focused).expect("no readable field");
+    assert_eq!(field.whole, std::env::var_os("AERRA_ACTION_SELECTION").is_none());
+    if let Ok(refused) = std::env::var("AERRA_ACTION_WHILE_WAITING") {
+        // The model takes up to a minute: bench/browser_layout.py changes the page now.
+        println!("read");
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let result = field.select();
+        println!("select: {result:?}");
+        assert_eq!(result.is_err(), refused == "refused", "select after the page changed");
+        return;
+    }
     let started = std::time::Instant::now();
-    assert!(field.select().is_some(), "the selection was not recognised");
+    assert!(field.select().is_ok(), "the selection was not recognised");
     println!("selected after {} ms", started.elapsed().as_millis());
     assert!(field.ready());
     field.restore();

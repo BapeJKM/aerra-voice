@@ -9,6 +9,16 @@
 const PARAGRAPH = /\n[ \t]*\n\s*/g;
 const SOFT = /\n+|[.!?…。！？]["'»”)\]]*\s+/gu;
 export const HOLD_LIMIT = 1500;
+// Different from the site: a text without blank lines has no "paragraphs" there and waited for the very end.
+// Its lines are shown one by one, and a text without line breaks a few sentences at a time.
+const LINE = /\n\s*/g;
+const SENTENCES = 220;
+
+/** What counts as finished in the translation of this text. */
+export function unitOf(source) {
+  const text = source.trim();
+  return /\n[ \t]*\n/.test(text) ? "paragraph" : text.includes("\n") ? "line" : "sentences";
+}
 
 const lastEnd = (text, re) => {
   let cut = 0;
@@ -16,13 +26,13 @@ const lastEnd = (text, re) => {
   return cut;
 };
 
-export function createParagraphBuffer(holdLimit = HOLD_LIMIT) {
+export function createParagraphBuffer(unit = "paragraph", holdLimit = unit === "paragraph" ? HOLD_LIMIT : SENTENCES) {
   let held = "";
 
   /** Adds streamed text; returns the finished paragraphs that can be shown now ("" if none yet). */
   function push(text) {
     held += text;
-    let cut = lastEnd(held, PARAGRAPH);
+    let cut = lastEnd(held, unit === "line" ? LINE : PARAGRAPH);
     if (!cut && held.length > holdLimit) cut = lastEnd(held, SOFT);
     if (!cut) return "";
     const out = held.slice(0, cut);

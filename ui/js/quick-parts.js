@@ -17,17 +17,31 @@ async function stoppable(command, args, signal) {
 export const translateWhole = (args, signal, onText) => stoppable("quick_translate", { ...args, onText: channel(onText) }, signal);
 
 /** One part of a long text. `options` only tells the parts of other settings apart, the backend reads its own. */
-export const translatePart = ({ options, ...payload }, signal) => stoppable("quick_translate_part", payload, signal);
+export const translatePart = ({ options, ...payload }, signal, onText) => stoppable("quick_translate_part", { ...payload, onText: channel(onText) }, signal);
 
 export const joined = (segments) => segments.map((s) => s.out).join("");
 
-/** Draws the segments of planDisplay. Those that did not change stay as they are, with a selection in them. */
-export function drawParts(el, segments) {
-  segments.forEach((s, i) => {
-    let node = el.children[i];
-    if (!node) el.append(node = h("span"));
-    if (node.textContent !== s.out) node.textContent = s.out;
-    node.classList.toggle("stale-part", s.stale);
+/**
+ * Draws the segments of planDisplay in blocks of these lengths, one for each paragraph with a place of its own
+ * (quick-pairs.js). A block that did not change stays as it is, with a selection in it.
+ */
+export function drawParts(el, segments, lengths) {
+  const blocks = lengths.map(() => []);
+  let i = 0, room = lengths[0];
+  for (const { out, stale = false } of segments) {
+    for (let at = 0; at < out.length;) {
+      while (!room) room = lengths[++i];
+      const text = out.slice(at, at + room);
+      blocks[i].push({ text, stale });
+      at += text.length;
+      room -= text.length;
+    }
+  }
+  blocks.forEach((pieces, n) => {
+    const node = el.children[n] ?? el.appendChild(h("div"));
+    const same = node.children.length === pieces.length && pieces.every((p, k) => node.children[k].textContent === p.text);
+    if (!same) node.replaceChildren(...pieces.map((p) => h("span", null, p.text)));
+    pieces.forEach((p, k) => node.children[k].classList.toggle("stale-part", p.stale));
   });
-  while (el.children.length > segments.length) el.lastChild.remove();
+  while (el.children.length > blocks.length) el.lastChild.remove();
 }

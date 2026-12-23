@@ -21,10 +21,13 @@
     <!-- Two sheets: the original and its translation. Each has its tools on the left and one big key on the right. -->
     <div class="sheets">
       <section class="sheet from editor">
-        <textarea id="input" class="quick-input" rows="2" spellcheck="true"></textarea>
+        <div id="input" class="quick-input" spellcheck="true"></div>
+        <div id="dictation" class="quick-dictation" role="status" hidden>
+          <span id="wave" class="quick-wave" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span id="heard"></span>
+        </div>
         <div class="foot">
           <div id="source-tools" class="quick-tools"></div>
-          <div id="wave" class="quick-wave" aria-hidden="true" hidden></div>
           <p id="hint" class="quick-hint" role="status"></p>
           <span id="count" class="quick-count" hidden></span>
           <button id="submit" class="key" type="button" disabled></button>
@@ -38,7 +41,8 @@
             <span class="quick-announcement" id="announcement" aria-live="polite"></span>
             <div id="reading" class="quick-reading">
               <div id="parts" class="quick-output quick-parts" hidden></div>
-              <textarea id="output" class="quick-output" readonly spellcheck="false" rows="1"></textarea>
+              <div id="output" class="quick-output" spellcheck="false"></div>
+              <p id="wait" class="quick-wait" aria-hidden="true" hidden></p>
               <div id="word" class="quick-word"></div>
             </div>
             <div id="failure" class="quick-failure" role="alert" hidden><b aria-hidden="true">!</b><p></p></div>

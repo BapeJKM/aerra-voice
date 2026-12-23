@@ -500,11 +500,27 @@ pub fn translate_shown(
     send_streamed(request_body_from(text, t, source, target, false), &key, cancelled, show)
 }
 
-/// One part of a long text in the Translate window, with its neighbours as context.
-/// `fresh` asks again even when the answer is known.
+/// The text of a part as it is written. A part in the target language is asked for again in another one,
+/// so nothing of it is shown. The language comes before the text.
+fn part_text<'a>(
+    source: Option<&'a str>, t: &'a Translate, show: &'a mut dyn FnMut(&str),
+) -> impl FnMut(Arrived) -> Result<(), &'static str> + 'a {
+    let mut turned = false;
+    move |arrived| {
+        match arrived {
+            Arrived::Detected(d) => turned = source.is_none() && !matches!(reverse_target(Some(d), t), Target::Same(_)),
+            Arrived::Text(text) if !turned => show(text),
+            Arrived::Text(_) => {}
+        }
+        Ok(())
+    }
+}
+
+/// One part of a long text in the Translate window, with its neighbours as context. `t.target` is `target`.
+/// `fresh` asks again even when the answer is known. `show` gets the text as it is written, a known answer comes at once.
 pub fn translate_part(
     text: &str, t: &Translate, source: Option<&str>, target: &str, context: Option<Value>,
-    cancelled: &AtomicBool, session: u64, fresh: bool,
+    cancelled: &AtomicBool, session: u64, fresh: bool, show: &mut dyn FnMut(&str),
 ) -> Result<Translation, &'static str> {
     let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
     // The context changes with the parts around. The part is the same one without it.
@@ -514,10 +530,13 @@ pub fn translate_part(
     }
     let context = context.filter(Value::is_object);
     // The page cuts at spaces and line breaks. Chinese or a text without them can leave a part over the limit.
+    // Then only the first piece is shown early: the space between the pieces is not in the answers.
+    let mut first = true;
     let result = join_parts(text, |piece| {
         let mut body = request_body_from(piece, t, source, target, false);
         if let Some(context) = &context { body["context"] = context.clone(); }
-        send_streamed(body, &key, cancelled, &mut |_| Ok(()))
+        if std::mem::take(&mut first) { send_streamed(body, &key, cancelled, &mut part_text(source, t, show)) }
+        else { send_streamed(body, &key, cancelled, &mut |_| Ok(())) }
     })?;
     if t.cache_parts { parts().insert(session, known, result.clone()); }
     Ok(result)
@@ -1072,6 +1091,25 @@ mod tests {
     }
 
     #[test]
+    fn a_part_is_shown_as_it_is_written_unless_its_language_turns_the_translation_around() {
+        let t = Translate { target: "English (US)".into(), favorites: vec!["English (US)".into(), "Russian".into()], ..t() };
+        let alone = Translate { favorites: vec!["English (US)".into()], ..t.clone() };
+        for (source, t, detected, shown) in [
+            (None, &t, "Russian", "One. Two."), (None, &t, "English", ""), (None, &alone, "English", ""),
+            // A language chosen by hand is never turned around.
+            (Some("English (UK)"), &t, "English", "One. Two."),
+        ] {
+            let mut seen = String::new();
+            {
+                let mut show = |text: &str| seen.push_str(text);
+                let mut take = part_text(source, t, &mut show);
+                for arrived in [Arrived::Detected(detected), Arrived::Text("One. "), Arrived::Text("Two.")] { take(arrived).unwrap(); }
+            }
+            assert_eq!(seen, shown, "{source:?} {detected}");
+        }
+    }
+
+    #[test]
     fn study_preserves_both_sides_of_the_selected_occurrence() {
         let t = Translate::default();
         let body = study_body("bank", "A bank by the river ", " was flooded.", &t, "Russian");
@@ -1403,7 +1441,7 @@ mod tests {
                     let i = next.fetch_add(1, Ordering::SeqCst);
                     let Some(text) = texts.get(i) else { return mine };
                     let context = (i > 0).then(|| json!({"before": {"source": texts[i - 1]}}));
-                    let out = translate_part(text, &t, None, "Russian", context, &never, 0, false).unwrap();
+                    let out = translate_part(text, &t, None, "Russian", context, &never, 0, false, &mut |_| {}).unwrap();
                     mine.push((i, began.elapsed().as_millis(), out.text.chars().count()));
                 }
             })).collect();

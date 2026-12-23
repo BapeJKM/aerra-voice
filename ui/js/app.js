@@ -3,7 +3,7 @@
 import { invoke, bufferedEvents, isMock } from "./ipc.js";
 import { t, setLanguage, getLanguage, errorText } from "./i18n.js";
 import { h, icon } from "./dom.js";
-import { isLong, startCountdown } from "./eta.js";
+import { isLongRecording, startCountdown } from "./eta.js";
 import { noticeHotkeys } from "./hotkey-notice.js";
 import { homePage } from "./pages/home.js";
 import { historyPage } from "./pages/history.js";
@@ -107,7 +107,7 @@ async function start() {
     app.status = { ...app.status, state, locked: state === "recording" && Boolean(payload.locked) };
     stopCountdown();
     app.long = null;
-    if (state === "transcribing" && isLong(payload)) {
+    if (state === "transcribing" && isLongRecording(payload)) {
       stopCountdown = startCountdown(payload, (tick) => {
         app.long = tick;
         renderState();

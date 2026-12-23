@@ -24,6 +24,7 @@ mod editor;
 mod local_translation;
 mod hardware;
 mod live_typing;
+mod quick_typing;
 #[cfg(windows)]
 pub(crate) mod layout;
 mod shell;
@@ -73,6 +74,10 @@ pub fn run() {
                 } else if matches!(event, WindowEvent::Destroyed) {
                     caption_window::close(window.app_handle(), None);
                 }
+            }
+            // The indicator stands in for the Translate window's own status only while another window is in front.
+            if window.label() == "quick" && matches!(event, WindowEvent::Focused(_)) {
+                shell::quick_focus_changed(window.app_handle());
             }
             if window.label() == "main" {
                 if let WindowEvent::CloseRequested { api, .. } = event {
@@ -162,6 +167,7 @@ pub fn run() {
             commands::quick_translate,
             commands::quick_translate_part,
             commands::stop_quick_translation,
+            commands::quick_estimate,
             commands::keep_quick_translation,
             #[cfg(windows)]
             layout::quick::quick_layout_suggest,

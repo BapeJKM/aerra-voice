@@ -272,7 +272,11 @@ pub fn sync_pill(app: &AppHandle, state: State, mode: PillMode) {
             return;
         };
         let _ = pill.set_ignore_cursor_events(state != State::Recording);
-        if state == State::Idle && mode == PillMode::OnDemand {
+        // The Translate window shows its dictation itself, and the pill would lie over its Stop key.
+        let shown_there = state != State::Idle
+            && app.try_state::<std::sync::Arc<super::core::Core>>().is_some_and(|core| core.quick_records())
+            && quick_in_front(&app);
+        if shown_there || state == State::Idle && mode == PillMode::OnDemand {
             let _ = pill.hide();
             return;
         }
@@ -294,14 +298,38 @@ pub fn sync_pill(app: &AppHandle, state: State, mode: PillMode) {
     });
 }
 
+fn quick_in_front(app: &AppHandle) -> bool {
+    let Some(quick) = app.get_webview_window("quick") else { return false };
+    #[cfg(windows)]
+    let front = quick.hwnd().is_ok_and(|hwnd| crate::inject::foreground() == Some(hwnd.0 as usize));
+    #[cfg(not(windows))]
+    let front = quick.is_focused().unwrap_or(false);
+    front && quick.is_visible().unwrap_or(false)
+}
+
+/// The user went to another window while dictating into the Translate window, or came back.
+pub fn quick_focus_changed(app: &AppHandle) {
+    let core = app.state::<std::sync::Arc<super::core::Core>>().inner().clone();
+    if !core.quick_records() {
+        return;
+    }
+    let app = app.clone();
+    // Off the main thread, which other threads need while they hold the session. The pause skips the moment in
+    // which a language or input window of Windows is in front.
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        sync_pill(&app, core.state(), core.settings().pill_mode);
+    });
+}
+
 /// Show the idle pill for a moment (the page shows the new translate label), then hide it again
 /// unless the pill is always on or a dictation started meanwhile.
-pub fn flash_pill(app: &AppHandle) {
+pub fn flash_pill(app: &AppHandle, hold_ms: u64) {
     let app = app.clone();
     std::thread::spawn(move || {
         let core = app.state::<std::sync::Arc<super::core::Core>>().inner().clone();
         sync_pill(&app, State::Idle, PillMode::Always);
-        std::thread::sleep(std::time::Duration::from_millis(1400));
+        std::thread::sleep(std::time::Duration::from_millis(hold_ms));
         let state = core.state();
         sync_pill(&app, state, core.settings().pill_mode);
     });
@@ -635,6 +663,7 @@ fn open_quick(app: &AppHandle, item: Option<crate::history::Item>, source: Optio
             dismiss_quick(&app, &quick);
             return;
         }
+        let mut big = false;
         if let Some(monitor) = app
             .cursor_position()
             .ok()
@@ -648,7 +677,13 @@ fn open_quick(app: &AppHandle, item: Option<crate::history::Item>, source: Optio
                 .unwrap_or(((QUICK_WIDTH * scale) as i32, (QUICK_HEIGHT * scale) as i32));
             let x = work.position.x + (work.size.width as i32 - w).max(0) / 2;
             let y = work.position.y + (work.size.height as i32 - h).max(0) / 3;
-            let _ = quick.set_position(PhysicalPosition::new(x, y));
+            // On the whole screen it stays so. A move would give it the small size back, so it only moves to
+            // another monitor, and takes that one whole.
+            big = quick.is_maximized().unwrap_or(false);
+            let here = quick.current_monitor().ok().flatten().is_some_and(|m| m.position() == monitor.position());
+            if !big || !here {
+                let _ = quick.set_position(PhysicalPosition::new(x, y));
+            }
         }
         let mut payload = serde_json::json!(item);
         if let Some(window) = source {
@@ -662,6 +697,9 @@ fn open_quick(app: &AppHandle, item: Option<crate::history::Item>, source: Optio
         QUICK_SOURCE.set(source.map(|window| (window, source_pid(window))));
         crate::translate::clear_parts();
         let _ = quick.show();
+        if big && !quick.is_maximized().unwrap_or(true) {
+            let _ = quick.maximize();
+        }
         let _ = quick.set_focus();
         private_event(&app, "quick", "quick_open", payload);
     });

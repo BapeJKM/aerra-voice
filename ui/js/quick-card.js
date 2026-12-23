@@ -4,21 +4,8 @@
 import { h, icon, iconButton } from "./dom.js";
 import { t, errorText } from "./i18n.js";
 
-/** Where characters start..end of a text field are drawn. A field does not tell, so a hidden copy of it is measured. */
-export function textRect(field, start, end) {
-  const css = getComputedStyle(field), box = field.getBoundingClientRect();
-  const ghost = h("div", { "aria-hidden": "true" });
-  for (const k of ["paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "fontFamily", "fontSize", "fontWeight", "letterSpacing", "lineHeight"]) ghost.style[k] = css[k];
-  Object.assign(ghost.style, { position: "fixed", visibility: "hidden", boxSizing: "border-box", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
-    left: box.left + "px", top: box.top - field.scrollTop + "px", width: field.clientWidth + "px" });
-  const mark = h("span", null, field.value.slice(start, end));
-  ghost.append(field.value.slice(0, start), mark, field.value.slice(end));
-  document.body.append(ghost);
-  // The first line of the selection: a phrase over two lines would give a box over the whole text.
-  const rect = mark.getClientRects()[0] ?? mark.getBoundingClientRect();
-  ghost.remove();
-  return rect;
-}
+/** Where characters start..end of a text field are drawn. Of a phrase over two lines the first one: the box of both would cover the whole text. */
+export const textRect = (field, start, end) => field.rectsOf(start, end)[0];
 
 /**
  * @param {{ host: HTMLElement, term: string, rect: DOMRect, meaning?: Promise<string>, listen: (button: HTMLElement) => void,

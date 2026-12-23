@@ -18,21 +18,33 @@ import { picker } from "./picker.js";
 import { createLevelShaper } from "./level.js";
 import { textRect, wordCard } from "./quick-card.js";
 import { TONES, translationTone, translationControls, DEFAULT_TRANSLATE_MODEL, speechUrl, builtInVoice } from "./translate-models.js";
+import { startCountdown } from "./eta.js";
 import { liveDelay, sameDraft } from "./typing.js";
 import { sound, warm } from "./sound.js";
 import { dictionaryPanel, ipaLine, englishSide, isTerm, isSingleWord, listName, wordEntry, wordRangeAt, lookupRequest } from "./quick-dict.js";
 import { glossaryPanel } from "./quick-glossary.js";
 import { aboutToEdit, fieldUndo } from "./field-undo.js";
+import { textField } from "./text-field.js";
+import { textOffset } from "./translator/text-range.js";
+import { sideBySide } from "./quick-pairs.js";
+import { edit, outdated, sourceParts } from "./translator/pairs.js";
 import { planDisplay, splitChunks } from "./translator/chunks.js";
 import { createChunkTranslator } from "./translator/chunked.js";
-import { createParagraphBuffer } from "./translator/paragraphs.js";
+import { createParagraphBuffer, unitOf } from "./translator/paragraphs.js";
 import { translatePart, translateWhole, drawParts, joined } from "./quick-parts.js";
 
-const input = document.getElementById("input");
+const input = textField(document.getElementById("input"));
 const result = document.getElementById("result");
-const output = document.getElementById("output");
+const output = textField(document.getElementById("output"));
 const partsEl = document.getElementById("parts"); // stands in for the output while the parts of a long text arrive
-// A textarea value alone does not update the live region's text nodes.
+partsEl.addEventListener("copy", (e) => {
+  // Copied from the field or while it still arrives, the text is the same: no blank lines for the blocks it is drawn in.
+  const r = document.getSelection().getRangeAt(0);
+  if (!partsEl.contains(r.startContainer) || !partsEl.contains(r.endContainer)) return;
+  e.preventDefault();
+  e.clipboardData.setData("text/plain", partsEl.textContent.slice(textOffset(partsEl, r.startContainer, r.startOffset), textOffset(partsEl, r.endContainer, r.endOffset)));
+});
+// Setting the value of the field does not update the live region.
 function showOutput(text) {
   // Live translation replaces the text on every pause. Only a translation that was asked for is written in.
   if (text && text !== output.value && !output.classList.contains("muted")) {
@@ -50,6 +62,7 @@ function showOutput(text) {
 const failure = document.getElementById("failure");
 /** An error in the place of the translation, or under the part of it that arrived. */
 function fail(e, partial = false) {
+  old = null;
   if (!partial) showOutput("");
   tools.hidden = !partial;
   result.classList.toggle("partial", partial);
@@ -57,6 +70,8 @@ function fail(e, partial = false) {
   failure.querySelector("p").textContent = errorText(e);
 }
 const reading = document.getElementById("reading");
+const wide = matchMedia("(min-width: 696px)");
+const pairs = sideBySide({ input, output, parts:partsEl, sheets:document.querySelector(".sheets"), wide });
 const wordBox = document.getElementById("word");
 const sourceTools = document.getElementById("source-tools");
 const tools = document.getElementById("tools");
@@ -87,6 +102,8 @@ let flight = null; // AbortController of a text that goes in one request
 let run = null; // a long text on its way, part by part (see translateParts)
 // What the sheet shows of the last translation, by parts: { key, segments: [{ src, out }] }.
 let shownParts = null;
+// The translation on screen belongs to an older original: { last, pairs }, null when it is the current one.
+let old = null;
 const wholeText = (text) => ({ key: null, segments: [{ src: null, out: text }] });
 const chunker = createChunkTranslator(translatePart, onParts);
 /** The answer on its way is no longer wanted. An edit keeps the parts the new text may still have. */
@@ -101,6 +118,8 @@ function abandon({ edit = false } = {}) {
 }
 /** The translation on screen, also one that is still arriving. */
 const onScreen = () => partsEl.hidden ? output.value : partsEl.textContent;
+/** The part of `onScreen` that may be copied: an old translation is not handed out as the one of this text. */
+const current = () => old || partsEl.querySelector(".stale-part") && !partsEl.hidden ? "" : onScreen();
 let audio = null;
 let speaking = 0;
 let playing = null;
@@ -113,6 +132,20 @@ const savePrefs = () => { if (!manualDraft) localStorage.setItem(PREFS_KEY, JSON
 const closeBtn = iconButton("x", "", close);
 document.getElementById("close").replaceWith(closeBtn);
 closeBtn.classList.add("quick-close");
+// The whole screen for long texts: the button, F11, or a double click on the header. The size the user had comes back.
+const frame = window.__TAURI__?.window?.getCurrentWindow();
+const growBtn = iconButton("maximize", "", () => { frame?.toggleMaximize().catch(() => {}); });
+growBtn.classList.add("quick-grow");
+closeBtn.before(growBtn);
+async function syncFrame() {
+  const big = Boolean(await frame?.isMaximized?.().catch(() => false));
+  document.documentElement.classList.toggle("maximized", big);
+  if (growBtn.dataset.big !== String(big)) growBtn.replaceChildren(icon(big ? "restore" : "maximize"));
+  growBtn.dataset.big = String(big);
+  growBtn.title = t(big ? "win_restore" : "win_maximize") + " (F11)";
+  growBtn.setAttribute("aria-label", growBtn.title);
+}
+window.addEventListener("resize", syncFrame);
 const speechStorage = "aerra.bubble.speech";
 const rates = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const rateBtn = h("button.icon-btn.quick-rate", { type:"button", onclick: () => {
@@ -127,7 +160,8 @@ const speechKey = button => button !== playing ? null : !audio ? "bubble_stop"
   : audio.paused ? "bubble_resume" : "bubble_pause";
 const speakBtn = iconButton("speaker", "", speak);
 const copyBtn = h("button.key.quick-copy", { type: "button", onclick: copyTranslation });
-tools.append(speakBtn, copyBtn);
+const oldNote = h("p.quick-hint.quick-old", { role: "status", hidden: true });
+tools.append(speakBtn, oldNote, copyBtn);
 const submit = document.getElementById("submit");
 const clear = iconButton("erase", "", () => {
   input.value = "";
@@ -158,7 +192,7 @@ sourceTools.before(micBtn);
 let dictating = false;
 let manualDraft = null;
 function snapshot() {
-  return { id:null, source_text:input.value, text:last?.partial ? undefined : last?.translation, edited:last?.edited, typed:last?.typed,
+  return { id:null, source_text:input.value, text:last?.partial ? undefined : last?.translation, pairs:pairs.list, edited:last?.edited, typed:last?.typed,
     source:prefs.source, target:prefs.target, displayedTarget:last?.target, detected:last?.detected };
 }
 const navigation = translationHistory({
@@ -343,18 +377,31 @@ async function toggleMic() {
   catch (e) { dictating = false; setMic(null); showHintError(e); }
 }
 
-// The voice while dictating, drawn like in the indicator.
+// The state of the dictation, as on translate.aerra.io: in an empty field it takes the place of the placeholder, else it
+// is a line under the text. The open phrase is shown there as a draft until it goes into the field.
+const dictation = document.getElementById("dictation");
+const heard = document.getElementById("heard");
 const wave = document.getElementById("wave");
-const WAVE = 40;
-const bars = Array.from({ length: WAVE }, (_, i) => wave.appendChild(h("i", { style: `--hue:${Math.round(188 + 70 * i / WAVE)}` })));
-const levels = new Array(WAVE).fill(0);
 const shaper = createLevelShaper();
-function restWave() { shaper.reset(); levels.fill(0); for (const bar of bars) bar.style.transform = ""; }
+let draft = "";
+/** The newest words stay in view: one line under a text, a few in an empty field. */
+const DRAFT_CHARS = { line: 70, empty: 180 };
+function drawDictation() {
+  const state = micBtn.dataset.state, empty = !input.value;
+  dictation.hidden = !state;
+  dictation.classList.toggle("in-place", empty);
+  heard.classList.toggle("draft", Boolean(draft));
+  const room = DRAFT_CHARS[empty ? "empty" : "line"];
+  const text = draft ? (draft.length > room ? "…" + draft.slice(-room) : draft) : state ? t(state === "recording" ? "quick_listening" : "quick_mic_busy") : "";
+  if (heard.textContent !== text) heard.textContent = text;
+}
+function onDraft(text) {
+  if (!dictating) return;
+  draft = text;
+  drawDictation();
+}
 function onLevel(level) {
-  if (wave.hidden) return;
-  levels.shift();
-  levels.push(shaper.next(level));
-  bars.forEach((bar, i) => { bar.style.transform = `scaleY(${Math.max(.1, levels[i])})`; });
+  if (micBtn.dataset.state === "recording") wave.style.setProperty("--voice", Math.max(.5, shaper.next(level)).toFixed(2));
 }
 
 function setMic(state) {
@@ -362,8 +409,8 @@ function setMic(state) {
   else delete micBtn.dataset.state;
   micBtn.disabled = state === "transcribing";
   quickEl.classList.toggle("recording", state === "recording");
-  wave.hidden = state !== "recording";
-  if (state !== "recording") restWave();
+  if (state !== "recording") { shaper.reset(); wave.style.removeProperty("--voice"); }
+  if (!state) draft = "";
   speakSourceBtn.disabled = dictating;
   drawSpeak();
   label();
@@ -394,12 +441,14 @@ const pauseMs = () => settings?.translate?.live_delay_ms ?? 800;
 const layout = quickLayout(input, submit,
   () => settings?.translate?.layout_fix && !dictating, invoke);
 input.addEventListener("input", (e) => {
-  if (layout.applying) return;
+  if (layout.applying) return pairs.edited();
   edited();
   // An input method still composing has not produced the text yet: compositionend schedules it.
   if (!e.isComposing) scheduleLive(liveDelay(e.inputType, e.data, pauseMs()));
 });
 input.addEventListener("compositionend", () => scheduleLive(pauseMs()));
+// The blocks of a field stay as they are while an input method writes in it.
+for (const field of [input, output]) field.addEventListener("compositionend", () => pairs.edited());
 const copyTimers = new Map();
 
 // The wrong keyboard is fixed in the translation as well. Each field has a tracker of its own, and a tracker
@@ -418,7 +467,10 @@ function reworded(typed) {
   delete copyBtn.dataset.copied;
   if (playing === speakBtn) stopAudio();
   navigation.edit();
-  last = { ...last, id:null, restored:false, edited:true, typed:typed || Boolean(last.typed), translation:output.value };
+  pairs.edited();
+  // An edit of the original still finds the parts it did not touch, with what the user wrote in them.
+  shownParts &&= { ...shownParts, segments: edit(shownParts.segments, "out", output.value, (items) => ({ src: null, out: joined(items) })) };
+  last = { ...last, id:null, restored:false, edited:true, typed:typed || Boolean(last.typed), translation:output.value, parts:shownParts };
   // An emptied field is not an edit worth keeping: its tab goes back to the translation.
   if (output.value.trim()) keepEdit();
   else edits.delete(last.key);
@@ -431,13 +483,13 @@ function keepEdit() {
   // What was made of an unfinished translation is not a translation of the text.
   if (last.partial) return;
   const { text, translation, detected, target, typed, parts } = last;
-  edits.set(last.key, { text:text.trim(), translation, detected, target, typed, parts, edited:true });
+  edits.set(last.key, { text:text.trim(), translation, detected, target, typed, parts, pairs:pairs.list, edited:true });
 }
 
 /** The Copy key and Enter: a word on the wrong keyboard is fixed first, as before a translation. */
 async function copyTranslation() {
   // What arrived so far can be taken already.
-  if (!last) return copyText(onScreen(), copyBtn, request);
+  if (!last) return copyText(current(), copyBtn, request);
   const before = output.value;
   if (!await editLayout.flush(true) && before !== output.value) return;
   copyText(last?.translation, copyBtn, last);
@@ -487,22 +539,61 @@ function edited() {
   ipa.clear();
   if (audio || playing) stopAudio();
   if (copySourceBtn.dataset.copied) resetCopy(copySourceBtn);
-  // Live keeps the previous translation in view, dimmed, with its languages, until the new one arrives.
-  const keep = liveOn() && input.value.trim() && !result.hidden && !reading.classList.contains("waiting") && onScreen();
+  // The previous translation stays in view, dimmed, with its languages, until the new one arrives.
+  const keep = input.value.trim() && !result.hidden && !reading.classList.contains("waiting") && onScreen();
+  const before = old ?? { last: last?.partial ? null : last, pairs: pairs.list };
   last = null;
+  old = keep ? before : null;
+  failure.hidden = true;
   if (keep) {
-    // The parts of a long text that are still right are not dimmed: only the changed one will be.
-    result.classList.toggle("long", Boolean(shownParts?.key));
-    output.classList.add("muted");
-    tools.hidden = true;
+    // The edit was taken back: this is the translation of the text again.
+    const same = old.last?.key === resultKey() && (edits.has(old.last.key) || done.has(doneKey()));
+    if (same) return showCurrent();
+    pairs.edited();
+    showOld();
   } else {
     result.hidden = true;
+    pairs.set([]);
   }
-  failure.hidden = true;
   if (!input.value.trim()) liveDraft = null;
   if (!keep) setDetected(null);
   controls();
   if (!keep && targetPicker) targetPicker.setOptions(targetOptions(), target());
+}
+
+/** Dims the old translation. Of a long text only the paragraphs or the parts that the edit changed, whichever is less. */
+function showOld() {
+  const chunks = splitChunks(input.value.trim()), text = onScreen();
+  const byParts = shownParts?.key && chunks.length > 1 && joined(shownParts.segments) === text;
+  result.classList.remove("partial", "fresh");
+  result.classList.toggle("long", Boolean(byParts));
+  output.classList.add("muted");
+  if (!pairs.fits(input.value, text)) pairs.link([{ src:input.value, out:text }]);
+  if (byParts) {
+    const same = (p) => JSON.stringify([p.src.trim(), p.out]), before = new Set(old.pairs.map(same));
+    const dimmed = (list) => list.reduce((n, s) => n + (s.stale ? s.out.length : 0), 0);
+    const [a, b] = [pairs.list.map((p) => ({ out:p.out, stale:!before.has(same(p)) })), outdated(shownParts.segments, chunks)];
+    drawParts(partsEl, dimmed(a) < dimmed(b) ? a : b, pairs.blocks);
+    partsEl.hidden = false;
+  } else if (!partsEl.hidden) {
+    output.value = text;
+    partsEl.hidden = true;
+  }
+  pairs.align();
+}
+
+function showCurrent() {
+  ({ last } = old);
+  const kept = old.pairs;
+  old = null;
+  output.classList.remove("muted");
+  result.classList.remove("long");
+  partsEl.hidden = true;
+  tools.hidden = false;
+  pairs.restore(kept);
+  navigation.refresh(settings?.save_history === false ? null : last.id);
+  updateIpa();
+  controls();
 }
 
 function setDetected(language) {
@@ -518,8 +609,7 @@ function refreshHint() {
   const base = s => s.split(" (")[0].toLowerCase();
   const mismatch = last?.detected && prefs.source !== "auto" && base(last.detected) !== base(prefs.source);
   const act = (key, onclick) => h("button.link-btn", { type:"button", onclick }, t(key));
-  if (micBtn.dataset.state === "transcribing") hint.textContent = t("quick_mic_busy");
-  else if (mismatch) hint.replaceChildren(t("quick_mismatch", { v: last.detected }), " ", act("quick_switch", () => {
+  if (mismatch) hint.replaceChildren(t("quick_mismatch", { v: last.detected }), " ", act("quick_switch", () => {
     stopAudio();
     prefs.source = listName(last.detected, languages) ?? "auto";
     savePrefs();
@@ -546,6 +636,7 @@ function controls() {
   const text = input.value.trim(), local = !!settings?.translate?.local_model, ready = translated();
   navigation.label(dictating || savingTranslationSetting);
   refreshHint();
+  drawDictation();
   drawCount();
   clear.hidden = !input.value;
   sourceTools.hidden = !text;
@@ -554,6 +645,10 @@ function controls() {
   submit.classList.toggle("rest", submit.disabled || ready);
   submit.replaceChildren(t("tr_key_text"), ...(submit.disabled || ready ? [] : [icon("enter")]));
   output.readOnly = !last || pending || result.hidden || !failure.hidden && !last.partial || output.classList.contains("muted");
+  if (old) tools.hidden = liveOn(); // live translation replaces it in a moment
+  oldNote.hidden = !old;
+  oldNote.textContent = old ? t("quick_old") : "";
+  wordBox.inert = Boolean(old);
   drawCopy();
   drawSpeak();
   swapBtn.disabled = prefs.source === "auto" && !last?.detected;
@@ -561,7 +656,7 @@ function controls() {
     ...(micBtn.dataset.state === "recording" ? [h("span", null, t("quick_stop"))] : text ? [] : [h("span", null, t("quick_mic"))]));
   input.style.setProperty("--size", textSize(input.value.length));
   // Paragraphs arrive one by one: the size of the text must not change under the reader.
-  const size = output.value.includes("\n\n") ? Math.max(input.value.length, output.value.length) : output.value.length;
+  const size = pending || output.value.includes("\n") ? Math.max(input.value.length, output.value.length) : output.value.length;
   output.style.setProperty("--size", textSize(size));
   partsEl.style.setProperty("--size", textSize(Infinity));
   // Before a translation nearly all the room belongs to the original. A long translation is given most of it to be read,
@@ -587,8 +682,15 @@ function controls() {
     { value:"live", label:t("tr_live"), icon:"bolt", hint:t(liveOn() ? "quick_on" : "quick_off") },
   ], null);
   if (menu) menu.el.querySelector(".picker-btn").title = t("quick_more");
+  pairs.align(); // the letters may have got another size
   requestAnimationFrame(edges);
 }
+
+// Side by side the sheets grow with their texts and scroll together, like the page of translate.aerra.io (quick.css).
+const sheets = document.querySelector(".sheets");
+sheets.addEventListener("scroll", () => closeCard(), { passive: true });
+/** A translation of another text is read from its beginning. */
+function readFromTop() { reading.scrollTop = sheets.scrollTop = 0; }
 
 // Text that goes on under the edge fades out there instead of being cut through a line.
 function edges() {
@@ -599,9 +701,33 @@ for (const el of [input, reading]) {
   new ResizeObserver(edges).observe(el);
 }
 
+// While the first words are on their way: how long it still takes. The times come from this user's earlier translations.
+const waitEl = document.getElementById("wait");
+let stopWait = null;
+new MutationObserver(async () => {
+  const waiting = reading.classList.contains("waiting");
+  if (waiting === Boolean(stopWait)) return;
+  if (!waiting) {
+    stopWait();
+    stopWait = null;
+    waitEl.hidden = true;
+    return;
+  }
+  let over = false, stop = () => {};
+  stopWait = () => { over = true; stop(); };
+  waitEl.textContent = "";
+  waitEl.hidden = false;
+  const began = performance.now(), chars = run ? run.chunks[0].length : input.value.trim().length;
+  const eta = await invoke("quick_estimate", { chars }).catch(() => null);
+  if (over) return;
+  stop = startCountdown({ eta_ms: eta === null ? null : Math.max(1, eta - (performance.now() - began)) }, ({ text, short, late, progress }) => {
+    waitEl.textContent = late ? t("long_wait") + ", " + short : progress === null ? short : text;
+  });
+}).observe(reading, { attributeFilter: ["class"] });
+
 function drawCopy() {
   const copied = Boolean(copyBtn.dataset.copied), lit = translated() && Boolean(last.translation.trim());
-  copyBtn.disabled = !(last ? last.translation : pending || run ? onScreen() : "").trim();
+  copyBtn.disabled = !(last ? last.translation : pending || run ? current() : "").trim();
   copyBtn.classList.toggle("blue", lit);
   copyBtn.classList.toggle("rest", copyBtn.disabled);
   copyBtn.classList.toggle("down", copied);
@@ -647,12 +773,11 @@ const toneList = h("div.tone-tabs", { role:"tablist", onkeydown:(e) => {
 const noTones = h("span.no-tones", { hidden:true });
 const tabsEl = document.getElementById("tabs"), tabsHome = tabsEl.nextElementSibling;
 tabsEl.append(toneList, noTones);
-// In a wide window tones and model stand in the header next to the languages, so both sheets are equally tall.
-// The same width is in quick.css.
-const wide = matchMedia("(min-width: 696px)");
+// In a wide window tone, address and model stand in the header, on the right over the translation, so both sheets are
+// equally tall. The same width is in quick.css.
 function placeTabs() {
   const focused = tabsEl.contains(document.activeElement) ? document.activeElement : null;
-  if (wide.matches) langsBox.after(tabsEl); else tabsHome.before(tabsEl);
+  if (wide.matches) document.getElementById("grip").after(tabsEl); else tabsHome.before(tabsEl);
   focused?.focus({ preventScroll: true });
 }
 wide.addEventListener("change", placeTabs);
@@ -779,7 +904,7 @@ async function saveTranslationSetting(patch) {
     modelPicker.sync(currentModel(), settings?.translate?.reasoning);
     syncTone();
     if (!translateAfterSave) return;
-    if (last) return showHintError(e);
+    if (last || old) return showHintError(e);
     fail(e);
   } finally {
     savingTranslationSetting = false;
@@ -883,6 +1008,7 @@ function swap() {
   if (last?.translation.trim() && !last.partial) input.value = last.translation;
   if (copySourceBtn.dataset.copied) resetCopy(copySourceBtn);
   last = null;
+  pairs.set([]);
   shownDetected = null;
   renderPickers();
   retranslate();
@@ -912,6 +1038,7 @@ function label() {
     b.setAttribute("aria-label", t(key));
   }
   closeBtn.title += " (Esc)";
+  syncFrame();
   stopBtn.title = t("bubble_stop");
   stopBtn.setAttribute("aria-label", stopBtn.title);
   drawSpeak();
@@ -950,6 +1077,8 @@ function retranslate() {
   if (input.value.trim().length > PART && !liveFits()) {
     edited();
     result.hidden = true;
+    old = null;
+    controls();
     return;
   }
   if (input.value.trim()) translate();
@@ -995,6 +1124,8 @@ async function translate({ live = false, again = false } = {}) {
   if (savingTranslationSetting) { translateAfterSave = true; return; }
   const text = input.value.trim();
   if (!text || !targetPicker) return;
+  const byHand = Boolean(old) && !liveOn();
+  old = null;
   resetCopy(copyBtn);
   last = null;
   targetPicker.setOptions(targetOptions(), target());
@@ -1009,7 +1140,7 @@ async function translate({ live = false, again = false } = {}) {
   const known = again ? null : edits.get(asked) ?? done.get(key);
   // A local model works through the text on its own and shows it as it goes.
   const chunks = known || settings?.translate?.local_model ? [] : splitChunks(text);
-  if (chunks.length > 1) return translateParts({ text, chunks, again, key, asked, since });
+  if (chunks.length > 1) return translateParts({ text, chunks, again, key, asked, since, anew:byHand });
   chunker.cancel();
   result.hidden = false;
   tools.hidden = true;
@@ -1021,21 +1152,23 @@ async function translate({ live = false, again = false } = {}) {
   reading.classList.toggle("waiting", !keep && !known);
   if (!keep) showOutput(known ? "" : t("quick_translating"));
   controls();
-  // Finished paragraphs are shown at once, the rest when the answer ends.
-  const paragraphs = createParagraphBuffer();
+  // Finished paragraphs, lines or sentences are shown at once, the rest when the answer ends.
+  const paragraphs = createParagraphBuffer(unitOf(text));
   let arrived = false, ended = false;
   const show = (finished) => {
     if (mine !== request || !finished) return;
     if (!arrived) {
       arrived = true;
       output.value = "";
-      reading.scrollTop = 0;
+      if (keep) reading.scrollTop = 0;
+      else readFromTop();
       output.classList.remove("muted");
       result.classList.remove("fresh");
       reading.classList.remove("waiting");
       tools.hidden = false;
     }
     output.value += finished;
+    pairs.link([{ src:input.value, out:output.value, partial:true }]);
     controls();
   };
   const owner = flight = known ? null : new AbortController();
@@ -1062,6 +1195,7 @@ async function translate({ live = false, again = false } = {}) {
       document.getElementById("announcement").textContent = r.translation;
     } else showOutput(r.translation);
     shownParts = r.parts ?? wholeText(r.translation);
+    linkResult(r, text);
     tools.hidden = false;
     syncTone();
     updateIpa();
@@ -1084,15 +1218,24 @@ async function translate({ live = false, again = false } = {}) {
   }
 }
 
+/** Pairs of a finished translation. The ones of an edited translation were kept with it. */
+function linkResult({ parts, pairs:kept, translation }, text) {
+  if (kept) return pairs.restore(kept);
+  const chunks = parts?.key ? splitChunks(text) : [];
+  const known = chunks.length > 1 && parts.segments.length === chunks.length && parts.segments.every((s, i) => s.src === chunks[i].text);
+  pairs.link(known ? sourceParts(input.value, chunks, parts.segments) : [{ src:input.value, out:translation }]);
+}
+
 const unfinished = (text, translation, more) => ({ id:null, key:null, partial:true, text, translation, target:target(), detected:null, ...more });
 
 /**
  * A long text goes in parts, a few at once, as on translate.aerra.io (translator/chunks.js). Finished parts are shown
  * in order. After an edit only the changed part is asked for, and its old translation stays dimmed until then.
  */
-function translateParts({ text, chunks, again, key, asked, since }) {
+function translateParts({ text, chunks, again, key, asked, since, anew }) {
   const base = { source:prefs.source, target:target(), options:partOptions() };
-  const visible = !result.hidden && Boolean(onScreen()) && (failure.hidden || result.classList.contains("partial"));
+  // Asked for by hand after an edit, a new text starts on an empty sheet.
+  const visible = !anew && !result.hidden && Boolean(onScreen()) && (failure.hidden || result.classList.contains("partial"));
   const known = shownParts?.segments.some(s => s.src && chunks.some(c => c.text === s.src));
   // The text was in the target language already and went the other way: an edit of it goes there at once.
   const turned = known && shownParts.turned?.from === base.target && base.source === "auto" ? shownParts.turned.to : null;
@@ -1107,10 +1250,11 @@ function translateParts({ text, chunks, again, key, asked, since }) {
   output.classList.remove("muted");
   wordBox.replaceChildren();
   if (!visible) reading.scrollTop = 0;
+  if (!shownParts) readFromTop();
   chunker.start(base, chunks, { fresh:again });
 }
 
-function onParts({ chunks, results, error, busy }) {
+function onParts({ chunks, results, error, busy, arrived }) {
   if (!run || run.mine !== request) return;
   const { base } = run, first = results[0];
   // The first part speaks for the text: its language may turn the translation around, once.
@@ -1132,12 +1276,16 @@ function onParts({ chunks, results, error, busy }) {
     }
     targetPicker.setOptions(targetOptions(), to);
   }
-  const plan = planDisplay(shownParts, JSON.stringify(run.base), chunks, results);
+  const plan = planDisplay(shownParts, JSON.stringify(run.base), chunks, results, arrived);
   if (run.turned) plan.turned = { from:target(), to:run.turned };
   shownParts = plan;
   const has = plan.segments.length > 0;
-  drawParts(partsEl, plan.segments);
+  // The same text as before keeps its pairs, also those of an old translation that waits for the new one.
+  const same = pairs.fits(input.value, joined(plan.segments));
+  if (!same && has) pairs.link(sourceParts(input.value, chunks, plan.segments));
+  drawParts(partsEl, plan.segments, has ? pairs.blocks : []);
   partsEl.hidden = false;
+  pairs.align();
   reading.classList.toggle("waiting", !has && !error);
   tools.hidden = !has;
   if (plan.complete) return finishParts(first, plan);
@@ -1161,8 +1309,13 @@ function onParts({ chunks, results, error, busy }) {
 /** The parts become the text of the field. It takes their place without moving. */
 function putParts(text) {
   const top = reading.scrollTop;
+  const gaps = [...partsEl.children].map((el) => el.gap ?? 0);
   output.value = text;
+  output.split(pairs.blocks);
+  // With the gaps at once: a text that is shorter for a moment would move the scroll.
+  output.blocks.forEach((el, i) => { el.gap = gaps[i] ?? 0; el.style.setProperty("--gap", el.gap + "px"); });
   partsEl.hidden = true;
+  pairs.align();
   controls();
   reading.scrollTop = top;
 }
@@ -1415,7 +1568,11 @@ function resetWindow(hiding = true) {
     chunker.forget();
   }
   translateAfterSave = false;
-  if (output.classList.contains("muted")) result.hidden = true;
+  // Nothing is on its way to replace it, except in live translation.
+  if (old ? liveOn() : output.classList.contains("muted")) {
+    result.hidden = true;
+    old = null;
+  }
   for (const control of [sourcePicker, targetPicker, modelPicker, tonePicker, addressPicker, menu]) control?.close();
   stopAudio();
   closeDictionary(false);
@@ -1446,6 +1603,11 @@ function pressLit(e) {
   else submitDraft();
 }
 document.addEventListener("keydown", (e) => {
+  if (e.key === "F11") {
+    e.preventDefault();
+    if (!e.repeat) growBtn.click();
+    return;
+  }
   // Esc inside an open picker closes the picker only, and with the dictionary open, the dictionary.
   if (navigation.panel.open) return;
   const step = e.altKey && !e.ctrlKey && !e.shiftKey && { ArrowLeft:1, ArrowRight:-1 }[e.key];
@@ -1543,6 +1705,7 @@ function restoreTranslation(item) {
   prefs.source = item.source || "auto";
   prefs.target = item.target;
   input.value = item.source_text;
+  old = null;
   last = item.text ? { id:item.id, restored:true, text:item.source_text, translation:item.text,
     detected:item.detected, target:item.displayedTarget || item.target, edited:item.edited, typed:item.typed } : null;
   result.hidden = tools.hidden = !last;
@@ -1551,6 +1714,8 @@ function restoreTranslation(item) {
   result.classList.remove("long", "partial");
   showOutput(item.text ?? "");
   shownParts = item.text ? wholeText(item.text) : null;
+  if (item.text && item.pairs) pairs.restore(item.pairs);
+  else pairs.link(item.text ? [{ src:item.source_text, out:item.text }] : []);
   if (last) {
     last.key = resultKey();
     // The tab holds what is on screen: the draft with its edit, or a saved translation as it was.
@@ -1560,6 +1725,7 @@ function restoreTranslation(item) {
   setDetected(item.detected ?? null);
   renderPickers();
   controls();
+  readFromTop();
 }
 
 async function start() {
@@ -1587,7 +1753,11 @@ async function start() {
   listen("history_expired", () => { if (run) run.saved = false; forget(); navigation.invalidate(); });
   listen("quick_hidden", () => resetWindow());
   // Speech that finishes after the window was reset belongs to nobody: drop it.
-  listen("quick_dictation", ({ text }) => { if (text && dictating) insertDictation(text); });
+  listen("quick_draft", ({ text }) => onDraft(text));
+  listen("quick_dictation", ({ text }) => {
+    onDraft("");
+    if (text && dictating) insertDictation(text);
+  });
   listen("state_changed", ({ state, error_key }) => {
     if (!dictating) return;
     if (state === "recording" || state === "transcribing") return setMic(state);

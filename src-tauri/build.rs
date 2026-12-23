@@ -103,6 +103,7 @@ fn main() {
             "quick_translate",
             "quick_translate_part",
             "stop_quick_translation",
+            "quick_estimate",
             "keep_quick_translation",
             "quick_layout_suggest",
             "quick_layout_applied",

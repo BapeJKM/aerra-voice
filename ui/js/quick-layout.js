@@ -1,5 +1,6 @@
 // Track physical typing only. Ill-timed replies must never edit a new draft.
 import { aboutToEdit } from "./field-undo.js";
+import { byHand } from "./text-field.js";
 
 // A longer pause ends a run. The same limit as in desktop/layout.rs.
 const RUN_PAUSE = 10000;
@@ -81,9 +82,9 @@ export function quickLayout(input, submit, enabled, invoke) {
   input.addEventListener("input", e => {
     if (applying) return;
     const prior = run;
-    const typed = key && enabled() && e.isTrusted && !e.isComposing
+    const typed = key && enabled() && byHand(e) && !e.isComposing
       && e.inputType === "insertText" && e.data?.length === 1;
-    const erased = erase && enabled() && e.isTrusted && !e.isComposing && e.inputType === "deleteContentBackward";
+    const erased = erase && enabled() && byHand(e) && !e.isComposing && e.inputType === "deleteContentBackward";
     reset();
     const end = input.selectionEnd;
     const value = input.value;

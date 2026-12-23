@@ -417,7 +417,7 @@ pub async fn quick_translate(
     .await
 }
 
-/// One part of a long text in the Translate window: `{ text, detected, target }`.
+/// One part of a long text in the Translate window: `{ text, detected, target }`. `on_text` gets the text as it is written.
 #[tauri::command]
 pub async fn quick_translate_part(
     core: AppCore<'_>,
@@ -427,15 +427,21 @@ pub async fn quick_translate_part(
     context: Option<Value>,
     fresh: Option<bool>,
     id: String,
+    on_text: tauri::ipc::Channel<String>,
 ) -> IpcResult<Value> {
     let core = Arc::clone(core.inner());
     let session = crate::translate::part_session();
     let cancel = core.quick_request(Some(id));
     blocking(move || {
-        core.quick_part(&text, source.as_deref(), &target, context, fresh.unwrap_or(false), session, &cancel).map_err(Into::into)
+        let show = |text: &str| { let _ = on_text.send(text.to_owned()); };
+        core.quick_part(&text, source.as_deref(), &target, context, fresh.unwrap_or(false), session, &cancel, show).map_err(Into::into)
     })
     .await
 }
+
+/// Expected milliseconds until the first words of a translation, null when nothing is known about the model.
+#[tauri::command]
+pub fn quick_estimate(core: AppCore<'_>, chars: usize) -> Option<u64> { core.quick_estimate(chars) }
 
 /// Ends a request of the Translate window whose answer is no longer needed.
 #[tauri::command]

@@ -217,11 +217,8 @@ impl Local {
         if cancelled.load(Ordering::Acquire) || self.has_model(settings) {
             return;
         }
+        // The CUDA folder gets the worker of every update (installer/worker.nsh), so it knows load-only requests.
         let gpu = self.gpu_index(settings);
-        // Optional CUDA packs may contain older workers without load-only requests.
-        if gpu.is_some() && parakeet_files(&settings.local_model).is_some() {
-            return;
-        }
         let _ = self.preferred_transcription(&[], settings, gpu, cancelled, &mut |_| {});
     }
 

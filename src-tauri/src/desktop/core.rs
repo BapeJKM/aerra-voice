@@ -2,7 +2,7 @@ use crate::{
     audio::{self, Audio, SAMPLE_RATE, TAIL},
     ducking,
     engines::{EngineBank, Gpu},
-    eta::Estimates,
+    eta::{ActionTimes, Estimates, Work},
     history::{History, Item},
     hotkey::{self, Action, Hook},
     inject,
@@ -28,7 +28,7 @@ use std::{
 };
 use tauri::{AppHandle, Emitter};
 
-use super::{live_typing::LiveTyping, shell, startup};
+use super::{live_typing::LiveTyping, quick_typing::QuickTyping, shell, startup};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -55,7 +55,7 @@ pub struct Status {
 }
 
 pub struct Core {
-    app: AppHandle,
+    pub(super) app: AppHandle,
     settings: Mutex<SettingsStore>,
     pub history: Mutex<History>,
     #[cfg(windows)]
@@ -74,6 +74,7 @@ pub struct Core {
     pub hook: Hook,
     ducking: Mutex<Option<ducking::Guard>>,
     estimates: Mutex<Estimates>,
+    action_times: Mutex<ActionTimes>,
     hardware: super::hardware::Hardware,
     editor: Mutex<super::editor::Editor>,
     pub(super) translator: Mutex<super::editor::Editor>,
@@ -81,6 +82,7 @@ pub struct Core {
     paused: AtomicBool,
     loading: Mutex<[bool; 2]>,
     warmup: Mutex<Arc<AtomicBool>>,
+    quick_records: AtomicBool,
     cancellation: Mutex<Arc<AtomicBool>>,
     // Local quick translations run one at a time; a newer request cancels the older one.
     /// The Translate window's requests on their way, by the id the window gave them.
@@ -132,7 +134,7 @@ impl Core {
         let patch = translate::next_language_patch(&self.settings().translate);
         self.update(patch).map_err(|e| e.code)?;
         if lock(&self.session).state == State::Idle {
-            shell::flash_pill(&self.app);
+            shell::flash_pill(&self.app, 1400);
         }
         Ok(())
     }
@@ -155,11 +157,50 @@ struct Session {
     live_target: Option<usize>,
     stop_id: u64,
     pending_stop: Option<PendingStop>,
-    /// A text translation (not a dictation) is running: the pill shows its own animation.
-    translating: bool,
+    /// What the pill says is being done, when it is not plain recognition.
+    activity: Option<Activity>,
     /// How long the current error stays on the pill.
     error_hold_ms: u64,
 }
+
+/// `name` picks the words of the pill, `label` is the user's own name of a text action.
+#[derive(Clone)]
+struct Activity {
+    name: &'static str,
+    label: Option<String>,
+}
+
+/// A timed step of an action with a text: what it is and which model does it.
+struct Step {
+    work: Work,
+    local: bool,
+    model: String,
+    chars: usize,
+    cold: bool,
+    began: Instant,
+}
+
+/// Peak and average level of a recording.
+fn loudness(audio: &[f32]) -> (f32, f32) {
+    let peak = audio.iter().fold(0.0f32, |peak, sample| peak.max(sample.abs()));
+    (peak, (audio.iter().map(|sample| sample * sample).sum::<f32>() / audio.len().max(1) as f32).sqrt())
+}
+
+const CLEANUP: Activity = Activity { name: "cleanup", label: None };
+
+/// What to tell the user about a recording without text. None for a tap on the key.
+fn silence(held_ms: u64, peak: f32) -> Option<&'static str> {
+    if held_ms < 700 {
+        None
+    } else if peak < 1e-4 {
+        Some("microphone_silent")
+    } else {
+        Some("no_speech")
+    }
+}
+
+/// How long "Done" stays on the pill.
+const DONE_MS: u64 = 1100;
 
 #[derive(Clone, Copy)]
 struct PendingStop {
@@ -288,6 +329,8 @@ struct Recording {
     settings: Settings,
     variants: BTreeMap<String, Vec<String>>,
     live: Option<LiveTyping>,
+    /// The Translate window's dictation, phrase by phrase.
+    typing: Option<QuickTyping>,
     /// Dictation with translation: translate before pasting.
     translate: bool,
     /// Started by the Translate window's microphone: the text goes into that window, not pasted.
@@ -377,6 +420,8 @@ fn translated(code: &'static str) -> &'static str {
         | "download_failed"
         | "checksum_mismatch"
         | "no_microphone"
+        | "no_speech"
+        | "microphone_silent"
         | "recognition_failed"
         | "network_error"
         | "cancelled"
@@ -508,11 +553,13 @@ impl Core {
             captions: Mutex::new(super::caption_window::Controller::open(&root)),
             ducking: Mutex::new(None),
             estimates: Mutex::new(Estimates::open(&root)),
+            action_times: Mutex::new(ActionTimes::open(&root)),
             settings: Mutex::new(settings),
             session: Mutex::new(Session::default()),
             paused: AtomicBool::new(false),
             loading: Mutex::default(),
             warmup: Mutex::default(),
+            quick_records: AtomicBool::new(false),
             cancellation: Mutex::new(Arc::new(AtomicBool::new(false))),
             quick_requests: Mutex::default(),
             quick_cancel: Mutex::default(),
@@ -1029,7 +1076,13 @@ impl Core {
             let cancelled = Arc::new(AtomicBool::new(false));
             *lock(&self.cancellation) = Arc::clone(&cancelled);
             session.generation = session.generation.wrapping_add(1);
-            session.translating = !matches!(mode, Mode::Prompt(_));
+            session.activity = Some(match mode {
+                Mode::Prompt(index) => Activity {
+                    name: "action",
+                    label: self.settings().translate.prompts.get(index).map(|p| p.name.clone()),
+                },
+                _ => Activity { name: "translate", label: None },
+            });
             self.transition(&mut session, State::Transcribing, None, None);
             (session.generation, cancelled)
         };
@@ -1041,7 +1094,8 @@ impl Core {
                 return;
             }
             match result {
-                Ok(()) => core.transition(&mut session, State::Idle, None, None),
+                Ok(None) => core.transition(&mut session, State::Idle, None, None),
+                Ok(Some(done)) => core.finished(&mut session, done),
                 Err(code) => {
                     // The pill shows the reason as text, so it stays up long enough to read.
                     let level = if matches!(code, "select_text_first" | "translate_same_language") {
@@ -1058,11 +1112,54 @@ impl Core {
         Ok(())
     }
 
+    /// Announces a step with its expected time. `cold` belongs to a local model that is not in memory.
+    fn step(&self, work: Work, local: bool, model: &str, text: &str, cancelled: &AtomicBool, activity: Option<Activity>) -> Step {
+        let chars = text.chars().count();
+        let cold = local && {
+            let settings = self.settings();
+            let editor = if work == Work::Translate { &self.translator } else { &self.editor };
+            let device = if work == Work::Translate { settings.translate.offline_device } else { settings.editor_device };
+            // A busy one is being loaded by the warm-up right now.
+            editor.try_lock().map_or(true, |editor| !editor.loaded(model, device))
+        };
+        let eta = lock(&self.action_times).estimate(work, local, model, chars, cold);
+        let mut session = lock(&self.session);
+        if session.state == State::Transcribing && !cancelled.load(Ordering::Acquire) {
+            session.activity = activity.or_else(|| session.activity.take());
+            self.transition(&mut session, State::Transcribing, None, Some((0, eta)));
+        }
+        drop(session);
+        Step { work, local, model: model.to_owned(), chars, cold, began: Instant::now() }
+    }
+
+    /// Only a finished step teaches: a failed or cancelled one says nothing about the time.
+    fn step_done(&self, step: Step) {
+        lock(&self.action_times).record(step.work, step.local, &step.model, step.chars, millis(step.began.elapsed()), step.cold);
+    }
+
+    fn edit_step(&self, work: Work, text: &str, settings: &Settings, cancelled: &AtomicBool, activity: Option<Activity>) -> Step {
+        let ai = &settings.ai_cleanup;
+        self.step(work, ai.local_model.is_some(), ai.local_model.as_deref().unwrap_or(&ai.model), text, cancelled, activity)
+    }
+
+    fn translate_step(&self, text: &str, t: &Translate, cancelled: &AtomicBool, activity: Option<Activity>) -> Step {
+        let model = t.local_model.as_deref().or(t.model.as_deref()).unwrap_or("default");
+        self.step(Work::Translate, t.local_model.is_some(), model, text, cancelled, activity)
+    }
+
+    /// Idle, but the pill first says how it ended: the text changes in another window and is easy to miss.
+    fn finished(self: &Arc<Self>, session: &mut Session, done: &'static str) {
+        self.transition(session, State::Idle, None, None);
+        let _ = self.app.emit("pill_done", json!({"key": done, "hold_ms": DONE_MS}));
+        shell::flash_pill(&self.app, DONE_MS);
+    }
+
+    /// `Some(code)`: what the pill says at the end. None when the result opens a window of its own.
     fn run_translation(
         self: &Arc<Self>,
         mode: Mode,
         cancelled: &AtomicBool,
-    ) -> Result<(), &'static str> {
+    ) -> Result<Option<&'static str>, &'static str> {
         let settings = self.settings();
         let t = &settings.translate;
         let window = inject::foreground().ok_or("focus_lost")?;
@@ -1082,7 +1179,7 @@ impl Core {
                 if inject::foreground() != Some(window) || own_window_in_front() {
                     return Err("focus_lost");
                 }
-                let field = super::prompt_field::Field::read().ok_or("select_text_first")?;
+                let mut field = super::prompt_field::Field::read().ok_or("select_text_first")?;
                 if inject::foreground() != Some(window) { return Err("focus_lost"); }
                 let prompt = t.prompts.get(index).filter(|p| p.keys.is_some()).ok_or("invalid_setting")?;
                 let editor = prompt.editor(&settings);
@@ -1092,22 +1189,28 @@ impl Core {
                     && editor.ai_cleanup.local_model.as_deref().is_some_and(|id| id.starts_with("edit-ow-")) {
                     return Err("prompt_needs_model");
                 }
+                let work = if prompt.instruction == crate::prompt_action::INSTRUCTION { Work::Prompt } else { Work::Edit };
+                let step = self.edit_step(work, &field.text, &editor, cancelled, None);
                 let (edited, _, error) = self.edit_transcript(field.text.clone(), &editor, &BTreeMap::new(), cancelled, false);
                 if cancelled.load(Ordering::Acquire) { return Err("cancelled"); }
                 if let Some(code) = error { return Err(code); }
-                if edited.is_empty() || edited == field.text { return Ok(()); }
+                self.step_done(step);
+                if edited.is_empty() || edited == field.text { return Ok(Some("unchanged")); }
                 // Select first: a slow program must not use up the time the answer spends in the clipboard.
-                let selected = inject::foreground() == Some(window) && field.select().is_some();
-                let result = if !selected { Err("focus_lost") } else { inject::paste_prompt(self.clipboard_owner()?, window, &edited, settings.keep_in_clipboard, cancelled, || {
+                let selected = if inject::foreground() == Some(window) { field.select() } else { Err("window_changed") };
+                let result = if selected.is_err() { Err("focus_lost") } else { inject::paste_prompt(self.clipboard_owner()?, window, &edited, settings.keep_in_clipboard, cancelled, || {
                     inject::wait_for_modifiers_released(Duration::from_millis(100))
                         && inject::foreground() == Some(window) && field.ready()
                 }) };
-                let Err(code) = result else { return Ok(()) };
+                let Err(code) = result else { return Ok(Some("done")) };
                 field.restore();
                 if !matches!(code, "focus_lost" | "injection_focus_changed") { return Err(code); }
-                // The window is still in front: it was the text or the field that changed. The answer took time
+                // The window, the field or its text changed; the log says which. The answer took time
                 // and may have cost money, so it goes to the clipboard instead of getting lost.
-                self.log(if inject::foreground() == Some(window) { "field_changed" } else { "window_changed" }, None);
+                self.log(selected.err().unwrap_or("field_changed_at_paste"), None);
+                if let Some(name) = super::layout::window_program(window) {
+                    let _ = lock(&self.log).program("text_action_window", &name);
+                }
                 let kept = self.clipboard_owner().and_then(|owner| inject::copy_if_active(owner, &edited, cancelled));
                 return Err(if kept.is_ok() { "action_in_clipboard" } else { "focus_lost" });
             }
@@ -1146,6 +1249,7 @@ impl Core {
             .then(|| inject::keyboard_langid(window))
             .flatten()
             .and_then(|langid| translate::layout_language(langid, &text));
+        let step = self.translate_step(&text, t, cancelled, None);
         let (target, result) = match typed_in {
             Some(source) => {
                 let target = translate::target_for_source(source, t);
@@ -1176,6 +1280,8 @@ impl Core {
         if cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
         }
+        self.step_done(step);
+        let mut done = None;
         let language = match &target {
             Target::Reverse(l) => l.clone(),
             _ => t.target.clone(),
@@ -1200,7 +1306,7 @@ impl Core {
                 if same_window {
                     shell::open_selection(&self.app, item, window);
                 }
-                return Ok(());
+                return Ok(None);
             }
             Output::Replace => {
                 #[cfg(windows)]
@@ -1215,7 +1321,10 @@ impl Core {
                     cancelled,
                 );
                 match pasted {
-                    Ok(()) => collapse.armed = false,
+                    Ok(()) => {
+                        collapse.armed = false;
+                        done = Some("done");
+                    }
                     Err("cancelled") => return Err("cancelled"),
                     // Focus moved or the paste failed: the translation is not lost.
                     Err(_) => self.show_bubble(&item, &text, still_safe(), window),
@@ -1226,7 +1335,7 @@ impl Core {
             }
         }
         self.publish_history(item, &settings);
-        Ok(())
+        Ok(done)
     }
 
     /// Quick-translate window: translate typed text into the target (or back, when it is already
@@ -1245,6 +1354,15 @@ impl Core {
         mut show: impl FnMut(&str),
     ) -> Result<Value, &'static str> {
         selection::check_translation(text)?;
+        let began = Instant::now();
+        let model = self.quick_model(&settings.translate);
+        let mut seen = false;
+        let mut show = |shown: &str| {
+            if !std::mem::replace(&mut seen, true) {
+                self.quick_shown(&model, text, began);
+            }
+            show(shown);
+        };
         // History orders live drafts by when the request started, not when its answer came.
         let started = Item::new(String::new(), Engine::Openrouter).ts;
         let mut t = settings.translate.clone();
@@ -1295,9 +1413,33 @@ impl Core {
             (_, _, Some(first)) => (t.target.clone(), first),
             (_, _, None) => return Err("state_error"),
         };
+        if !seen {
+            self.quick_shown(&model, text, began);
+        }
         let detected = result.detected.or(detected);
         let id = self.keep_quick(result.text.clone(), text.to_owned(), language.clone(), detected.clone(), group, Some(started), &settings);
         Ok(json!({"id": id, "translation": result.text, "detected": detected, "target": language}))
+    }
+
+    /// The model of the Translate window, whether it is a local one, and whether it has to be loaded first.
+    fn quick_model(&self, t: &Translate) -> (String, bool, bool) {
+        let local = t.local_model.is_some();
+        let id = t.local_model.as_deref().or(t.model.as_deref()).unwrap_or("default").to_owned();
+        let cold = local && self.translator.try_lock().map_or(true, |editor| !editor.loaded(&id, t.offline_device));
+        (id, local, cold)
+    }
+
+    fn quick_shown(&self, (id, local, cold): &(String, bool, bool), text: &str, began: Instant) {
+        // An answer from the cache is there at once and says nothing about the network.
+        if began.elapsed() >= Duration::from_millis(150) {
+            lock(&self.action_times).record(Work::Shown, *local, id, text.chars().count(), millis(began.elapsed()), *cold);
+        }
+    }
+
+    /// How long the Translate window will wait for the first words of a text of this length.
+    pub fn quick_estimate(&self, chars: usize) -> Option<u64> {
+        let (id, local, cold) = self.quick_model(&self.settings().translate);
+        lock(&self.action_times).estimate(Work::Shown, local, &id, chars, cold)
     }
 
     /// A request of the Translate window that `stop_quick` can end. `None` gives one nobody ends.
@@ -1322,13 +1464,20 @@ impl Core {
     /// favorite when it is in the asked one already, null when there is no other favorite.
     pub fn quick_part(
         &self, text: &str, source: Option<&str>, target: &str, context: Option<Value>,
-        fresh: bool, cache_session: u64, cancel: &AtomicBool,
+        fresh: bool, cache_session: u64, cancel: &AtomicBool, mut show: impl FnMut(&str),
     ) -> Result<Value, &'static str> {
         selection::check_translation(text)?;
         let t = Translate { target: target.to_owned(), ..self.settings().translate };
         if t.local_model.is_some() { return Err("invalid_setting"); }
         let source = source.filter(|s| !s.is_empty() && *s != "auto");
-        let result = translate::translate_part(text, &t, source, target, context, cancel, cache_session, fresh)?;
+        let began = Instant::now();
+        let model = self.quick_model(&t);
+        let mut seen = false;
+        let result = translate::translate_part(text, &t, source, target, context, cancel, cache_session, fresh, &mut |shown| {
+            if !std::mem::replace(&mut seen, true) { self.quick_shown(&model, text, began); }
+            show(shown);
+        })?;
+        if !seen { self.quick_shown(&model, text, began); }
         let target = match (source, translate::reverse_target(result.detected.as_deref(), &t)) {
             (None, Target::NoOther) => None,
             (None, Target::Reverse(other)) => Some(other),
@@ -1421,6 +1570,11 @@ impl Core {
 
     pub fn paused(&self) -> bool {
         self.paused.load(Ordering::Acquire)
+    }
+
+    /// The dictation in work, or its error, belongs to the Translate window.
+    pub(super) fn quick_records(&self) -> bool {
+        self.quick_records.load(Ordering::Acquire)
     }
 
     pub fn toggle_pause(&self) {
@@ -1530,9 +1684,12 @@ impl Core {
         }
         session.generation = session.generation.wrapping_add(1);
         let plan = translate::dictation_plan(&settings, translate);
-        if !plan.live {
-            self.prepare_recording(&settings, plan.cleanup, &cancelled);
-        }
+        // The models load while the user speaks, with live typing too: the first dictation after a break is the slow one.
+        self.prepare_recording(&settings, plan.cleanup, &cancelled);
+        self.quick_records.store(quick.is_some(), Ordering::Release);
+        let typing = quick.is_some().then(|| {
+            QuickTyping::start(Arc::downgrade(self), settings.clone(), variants.clone(), Arc::clone(&cancelled))
+        });
         let live = plan.live.then(|| {
             if action == Action::Press {
                 self.hook.begin_typing();
@@ -1554,6 +1711,7 @@ impl Core {
             settings,
             variants,
             live,
+            typing,
             translate,
             to_quick: quick.is_some(),
         });
@@ -1635,11 +1793,12 @@ impl Core {
             }
             session.pending_stop = None;
             if !has_speech {
-                self.transition(&mut session, State::Idle, None, None);
+                self.nothing_heard(&mut session, audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE), loudness(&audio), recording.settings.preroll_ms);
                 return;
             }
             let audio_ms = audio.len() as u64 * 1000 / u64::from(SAMPLE_RATE);
-            let timing = if live.is_some() {
+            // Most of a dictation into the Translate window is done already: no estimate fits what is left.
+            let timing = if live.is_some() || recording.typing.is_some() {
                 None
             } else {
                 self.engines.timing_context(&recording.settings)
@@ -1655,9 +1814,52 @@ impl Core {
             );
             (timing, audio_ms)
         };
+        let mut notice = None;
+        if let Some(typing) = recording.typing.take() {
+            let result = typing.finish(audio.clone());
+            let mut session = lock(&self.session);
+            if cancelled.load(Ordering::Acquire) || session.generation != generation {
+                return;
+            }
+            let output = match result {
+                Ok(output) => output,
+                Err(code) => return self.fail(&mut session, code),
+            };
+            if !output.text.is_empty() {
+                if output.cpu_fallback {
+                    self.notify("info", "device_cpu");
+                }
+                let raw = output.raw.filter(|_| recording.settings.ai_cleanup.enabled);
+                self.finish_output(output.text, raw, &recording.settings, stopped, audio_ms, None);
+            }
+            let Some(left) = output.left else {
+                return self.settle(&mut session, output.notice);
+            };
+            // What the phrases did not get is recognised below, as a dictation of its own.
+            self.log("quick_typing_rest", Some(left.len() as u64 * 1000 / u64::from(SAMPLE_RATE)));
+            audio = left;
+            notice = output.notice;
+        }
         let settings = &recording.settings;
+        let mut live_result = None;
         if let Some(live) = live {
-            let mut result = live.finish(audio);
+            let result = live.finish(audio.clone());
+            let silent = result.as_ref().is_ok_and(|o| o.notice.is_none() && o.whole().trim().is_empty())
+                && !cancelled.load(Ordering::Acquire);
+            // Live typing hears short pieces. When they gave nothing, the whole recording goes once more below.
+            if !silent {
+                live_result = Some(result);
+            } else if audio::has_speech(&audio, || cancelled.load(Ordering::Acquire)) {
+                self.log("live_empty_retry", Some(audio_ms));
+            } else {
+                let mut session = lock(&self.session);
+                if session.generation == generation && !cancelled.load(Ordering::Acquire) {
+                    self.nothing_heard(&mut session, audio_ms, loudness(&audio), settings.preroll_ms);
+                }
+                return;
+            }
+        }
+        if let Some(mut result) = live_result {
             let mut live_raw = None;
             if let Some((output, code)) = result.as_ref().ok().and_then(|o| Some((o, o.undelivered.as_ref()?.0))) {
                 // The pill has room for one message, and it says where the text is.
@@ -1673,6 +1875,7 @@ impl Core {
                     && !output.text.trim().is_empty()
                     && !cancelled.load(Ordering::Acquire)
                 {
+                    let step = self.edit_step(Work::Cleanup, &output.text, settings, &cancelled, Some(CLEANUP));
                     let (edited, _, failure) = self.edit_transcript(
                         output.text.clone(),
                         settings,
@@ -1680,6 +1883,9 @@ impl Core {
                         &cancelled,
                         false,
                     );
+                    if failure.is_none() && !cancelled.load(Ordering::Acquire) {
+                        self.step_done(step);
+                    }
                     if failure.is_some() {
                         // Missing words matter more than missing cleanup.
                         output.notice = output.notice.or(failure);
@@ -1754,6 +1960,7 @@ impl Core {
             }
             return;
         }
+        let loudness = loudness(&audio); // the microphone's own, before the gain
         audio::gain(&mut audio, &settings.gain);
         let started = Instant::now();
         let recognized = self.engines.finalize_with_progress(
@@ -1794,7 +2001,8 @@ impl Core {
                 let language = if t.local_model.is_some() && !crate::engines::automatic_language(&settings.local_model) {
                     translate::speech_language(&settings.language)
                 } else { None };
-                self.translate_input(&source, t, language, &t.target, true, &cancelled, None)
+                let step = self.translate_step(&source, t, &cancelled, Some(Activity { name: "translate", label: None }));
+                self.translate_input(&source, t, language, &t.target, true, &cancelled, None).inspect(|_| self.step_done(step))
             };
             match result {
                 Err("empty") => (String::new(), started.elapsed(), None),
@@ -1816,13 +2024,19 @@ impl Core {
             }
         } else {
             raw = settings.ai_cleanup.enabled.then(|| recognized.text.clone());
-            self.edit_transcript(
+            let step = (settings.ai_cleanup.enabled && !recognized.text.trim().is_empty())
+                .then(|| self.edit_step(Work::Cleanup, &recognized.text, settings, &cancelled, Some(CLEANUP)));
+            let edited = self.edit_transcript(
                 recognized.text,
                 settings,
                 &recording.variants,
                 &cancelled,
                 false,
-            )
+            );
+            if let Some(step) = step.filter(|_| edited.2.is_none() && !cancelled.load(Ordering::Acquire)) {
+                self.step_done(step);
+            }
+            edited
         };
         let mut session = lock(&self.session);
         if cancelled.load(Ordering::Acquire) || session.generation != generation {
@@ -1831,12 +2045,12 @@ impl Core {
         if recognized.cpu_fallback {
             self.notify("info", "device_cpu");
         }
+        let text_empty = text.trim().is_empty();
         if !text.is_empty() && recording.to_quick {
             shell::private_event(&self.app, "quick", "quick_dictation", json!({ "text": text }));
             self.finish_output(text, raw, settings, stopped, audio_ms, None);
         } else if !text.is_empty() {
-            // Type mode always finishes through LiveTyping above. Never paste its audio again.
-            debug_assert!(settings.output_mode == OutputMode::Paste || recording.translate);
+            // Type mode finishes through LiveTyping above. It gets here only when nothing at all was typed.
             let text = if recording.translate || settings.translate_audio {
                 text
             } else if let Some(edited) = recording.destination
@@ -1906,6 +2120,10 @@ impl Core {
                 None => self.finish_output(text, raw, settings, stopped, audio_ms, (!settings.translate_audio).then_some(&recording.destination)),
             }
         }
+        if text_empty && failure.is_none() {
+            self.nothing_heard(&mut session, audio_ms, loudness, settings.preroll_ms);
+            return;
+        }
         // A failed GPU attempt plus a CPU retry is not a normal CPU measurement.
         if let Some((initial_gpu, needs_load)) = timing.filter(|_| !recognized.cpu_fallback) {
             lock(&self.estimates).record(
@@ -1917,7 +2135,7 @@ impl Core {
                 needs_load,
             );
         }
-        self.settle(&mut session, failure);
+        self.settle(&mut session, failure.or(notice));
         drop(session);
         if recognized.cpu_fallback {
             self.emit_status();
@@ -2239,9 +2457,11 @@ impl Core {
         timing: Option<(u64, Option<u64>)>,
     ) {
         session.state = state;
-        let translating = session.translating && state == State::Transcribing;
+        if state == State::Idle {
+            self.quick_records.store(false, Ordering::Release);
+        }
         if state != State::Transcribing {
-            session.translating = false;
+            session.activity = None;
         }
         if matches!(state, State::Idle | State::Error) {
             session.live_target = None;
@@ -2265,9 +2485,14 @@ impl Core {
             session.locked,
         );
         let mut data = json!({"state": state, "locked": session.locked});
-        if translating {
-            data["activity"] = json!("translate");
-            data["translate_label"] = json!(translate::short_label(&self.settings().translate));
+        if let Some(activity) = &session.activity {
+            data["activity"] = json!(activity.name);
+            if activity.name == "translate" {
+                data["translate_label"] = json!(translate::short_label(&self.settings().translate));
+            }
+            if let Some(label) = &activity.label {
+                data["action_label"] = json!(label);
+            }
         }
         if let Some(error) = error {
             data["error_key"] = json!(translated(error));
@@ -2298,6 +2523,17 @@ impl Core {
             ERROR_MS
         };
         self.fail_for(session, shown, hold);
+    }
+
+    /// A recording that gave no text never ends without a word: the pill says why, and the log keeps the length and
+    /// the loudness, never the sound. Only a tap on the key stays silent.
+    fn nothing_heard(self: &Arc<Self>, session: &mut Session, ms: u64, (peak, rms): (f32, f32), preroll_ms: u32) {
+        let db = |level: f32| (20.0 * level.max(1e-6).log10()).round() as i32;
+        let _ = lock(&self.log).line("nothing_heard", Some(format!("ms={ms} peak_db={} rms_db={}", db(peak), db(rms))));
+        match silence(ms.saturating_sub(u64::from(preroll_ms)), peak) {
+            Some(code) => self.fail_for(session, code, TRANSLATE_ERROR_MS),
+            None => self.transition(session, State::Idle, None, None),
+        }
     }
 
     /// The end of a dictation. A problem on the way (no AI cleanup, no translation) goes to the
@@ -2484,6 +2720,14 @@ mod tests {
     use super::{Action, Recording};
     use std::sync::Mutex;
 
+    #[test]
+    fn only_a_tap_on_the_key_ends_without_a_word() {
+        use super::silence;
+        assert_eq!(silence(300, 0.2), None);
+        assert_eq!(silence(2000, 0.2), Some("no_speech"));
+        assert_eq!(silence(2000, 0.0), Some("microphone_silent"));
+    }
+
     fn recording_session() -> Session {
         Session {
             state: State::Recording,
@@ -2493,6 +2737,7 @@ mod tests {
                 variants: Default::default(),
                 live: None,
                 translate: false,
+                typing: None,
                 to_quick: false,
             }),
             ..Default::default()

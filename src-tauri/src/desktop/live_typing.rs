@@ -370,6 +370,28 @@ mod tests {
         assert!(typing.output.text == writes.concat());
     }
 
+    /// Writes what live typing sends to the recognizer: one file per phrase, next to the recordings.
+    #[test]
+    #[ignore = "requires AERRA_CLIPS: a folder of *.f32 recordings, 16 kHz mono"]
+    fn cut_recordings_into_phrases() {
+        let folder = std::path::PathBuf::from(std::env::var_os("AERRA_CLIPS").expect("folder"));
+        for file in std::fs::read_dir(&folder).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "f32")) {
+            let audio: Vec<f32> = std::fs::read(&file).unwrap().chunks_exact(4).map(|x| f32::from_le_bytes(x.try_into().unwrap())).collect();
+            let mut typing = Typing::new(Settings::default(), BTreeMap::new(), Arc::new(AtomicBool::new(false)), None);
+            let mut phrases: Vec<Vec<f32>> = Vec::new();
+            for samples in audio.chunks(FRAME_SIZE * 24) {
+                typing.feed(samples, |_, clip| { phrases.push(clip); Ok(()) }).unwrap();
+            }
+            typing.flush(|_, clip| { phrases.push(clip); Ok(()) }).unwrap();
+            for (i, clip) in phrases.iter().enumerate() {
+                let bytes: Vec<u8> = clip.iter().flat_map(|x| x.to_le_bytes()).collect();
+                std::fs::write(file.with_extension(format!("part{i}")), bytes).unwrap();
+            }
+            println!("{} seconds {:.2} speech {} phrases {:?}", file.file_name().unwrap().to_string_lossy(), audio.len() as f32 / 16000.,
+                audio::has_speech(&audio, || false), phrases.iter().map(|p| p.len() / 16).collect::<Vec<_>>());
+        }
+    }
+
     #[test]
     #[ignore = "requires AERRA_SHORT_SPEECH_PCM: one phrase, 16 kHz mono float32 speech"]
     fn speech_is_emitted_during_capture_and_the_last_phrase_flushes_once() {
@@ -1040,7 +1062,7 @@ pub fn draft_settings(mut settings: Settings) -> Settings {
     settings
 }
 
-fn quiet_boundary(samples: &[f32]) -> usize {
+pub(super) fn quiet_boundary(samples: &[f32]) -> usize {
     let n = samples.len() / FRAME_SIZE;
     let start = n.saturating_sub(25);
     let frame = samples
@@ -1055,7 +1077,7 @@ fn quiet_boundary(samples: &[f32]) -> usize {
     frame * FRAME_SIZE
 }
 
-fn separator(previous: &str, next: &str) -> &'static str {
+pub(super) fn separator(previous: &str, next: &str) -> &'static str {
     let joined_left = previous
         .chars()
         .next_back()

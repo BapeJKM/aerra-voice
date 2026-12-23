@@ -108,11 +108,16 @@ export const SMALL_CHANGE = 3;
  * translation of that place, dimmed, until all of it is ready. A big change (a new text, other
  * languages) shows the new parts in order instead, never one after a gap, so nothing jumps.
  * Returns { key, segments: [{ src, out, stale }], complete }, which is also the next call's prev.
+ * Different from the site: `arrived` is what is finished of the first missing part. It is shown after the parts
+ * before it as a segment { src: null, out, of } (`of` is the source text of its part), in place of nothing at all.
  */
-export function planDisplay(prev, key, chunks, results) {
+export function planDisplay(prev, key, chunks, results, arrived = "") {
   const out = (i) => ({ src: chunks[i].text, out: results[i].text + chunks[i].sep, stale: false });
   const n = chunks.length;
-  const old = prev?.segments ?? [];
+  const missing = chunks.findIndex((_, i) => !results[i]);
+  // The beginning of a part is replaced by more of it. After an error it stays, dimmed, until there is more.
+  const old = (prev?.segments ?? []).filter((x) => x.of === undefined
+    || !chunks.some((c, i) => c.text === x.of && (results[i] || i === missing && arrived)));
   const same = prev?.key === key;
   let p = 0;
   let s = 0;
@@ -139,11 +144,12 @@ export function planDisplay(prev, key, chunks, results) {
   if (!pending.length) {
     for (const i of middle) segments.push(out(i));
     suffix();
-  } else if (staleText.trim() && (middle.length <= SMALL_CHANGE || !revealed.length)) {
+  } else if (staleText.trim() && (middle.length <= SMALL_CHANGE || !revealed.length && !arrived)) {
     segments.push({ src: null, out: staleText, stale: true });
     suffix();
   } else {
     for (const i of revealed) segments.push(out(i));
+    if (arrived) segments.push({ src: null, out: arrived, stale: false, of: chunks[missing].text });
   }
   return { key, segments, complete: results.length === n && results.every(Boolean) };
 }

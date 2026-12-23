@@ -51,11 +51,10 @@ const noticeTarget = document.getElementById("notice-target");
 const noticeTone = document.getElementById("notice-tone");
 const errMark = document.getElementById("err-mark");
 const errText = document.getElementById("err-text");
-const trWord = document.getElementById("tr-word");
-const trTarget = document.getElementById("tr-target");
+const doneText = document.getElementById("done-text");
 /** Translate errors the user can act on; shown as text, not just the red icon. */
 const INFO_ERRORS = new Set(["select_text_first", "translate_same_language",
-  "editor_missing", "local_edit_failed", "cloud_edit_failed"]);
+  "editor_missing", "local_edit_failed", "cloud_edit_failed", "no_speech", "microphone_silent"]);
 
 /** The translate target or tone changed: show the new label (e.g. "RU · Chat") for 1.2 s. */
 async function onTranslate(s) {
@@ -84,6 +83,22 @@ function showLoading(next) {
   (state === "recording" ? barsEl.parentElement : pill).append(loadingText);
 }
 
+/** What is being done, in the user's words: "Translating · EN", the name of a text action, "Cleaning up". */
+function workName({ activity, translate_label, action_label }) {
+  if (activity === "translate") return [t("pill_translating"), (translate_label || "").split(" · ")[0]].filter(Boolean).join(" · ");
+  if (activity === "action") return action_label || t("pill_working");
+  return t(activity === "cleanup" ? "pill_cleaning" : "state_transcribing");
+}
+
+/** The end of an action with a text: the change happens in another window and is easy to miss. */
+function showDone({ key, hold_ms }) {
+  if (state !== "idle") return;
+  doneText.textContent = label.textContent = t("pill_" + key);
+  pill.dataset.state = "done";
+  clearTimeout(noticeTimer);
+  noticeTimer = setTimeout(() => { if (state === "idle") show("idle"); }, hold_ms);
+}
+
 function show(next, payload = {}) {
   if (next !== "recording" || state !== "recording") shaper.reset();
   state = next;
@@ -94,11 +109,12 @@ function show(next, payload = {}) {
   stopCountdown();
   if (next === "transcribing" && isLong(payload)) {
     pill.dataset.state = "long";
-    longText.textContent = t("long_wait");
-    stopCountdown = startCountdown(payload, ({ text, short, progress }) => {
-      const time = short.replace(/^≈\s*/, "");
-      longTime.textContent = time;
-      label.textContent = t("long_wait") + ", " + (time || text);
+    longText.textContent = workName(payload);
+    // Read out once: a reader must not repeat every second.
+    label.textContent = workName(payload);
+    stopCountdown = startCountdown(payload, ({ short, progress, late }) => {
+      longText.textContent = late ? t("long_wait") : workName(payload);
+      longTime.textContent = short.replace(/^≈\s*/, "");
       marks.forEach((mark, i) => mark.classList.toggle("on", progress !== null && i / MARK_COUNT < progress));
       longTrack.classList.toggle("indeterminate", progress === null);
     });
@@ -107,13 +123,6 @@ function show(next, payload = {}) {
   let view = next;
   let spoken = t("state_" + next);
   if (next === "idle") view = pillMode === "always" ? "idle" : "hidden";
-  if (next === "transcribing" && payload.activity === "translate") {
-    view = "translating";
-    const target = (payload.translate_label || "").split(" · ")[0];
-    trWord.textContent = t("pill_translating");
-    trTarget.textContent = target;
-    spoken = t("pill_translating") + (target ? " " + target : "");
-  }
   pill.style.removeProperty("--w");
   pill.removeAttribute("data-msg");
   pill.removeAttribute("data-info");
@@ -181,6 +190,7 @@ async function start() {
   const events = bufferedEvents();
   events.on("model_loading", ({ stage }) => showLoading(stage));
   events.on("state_changed", (payload) => show(payload.state, payload));
+  events.on("pill_done", showDone);
   events.on("mic_level", ({ level }) => onLevel(level));
   events.on("settings_changed", ({ settings: s }) => {
     onTranslate(s);
@@ -189,7 +199,7 @@ async function start() {
     labelButtons(s.hotkey);
     if (state === "transcribing" && isLong(lastPayload)) {
       // The running timer reads the new language on its next tick.
-      longText.textContent = t("long_wait");
+      longText.textContent = workName(lastPayload);
       showLoading(stage);
     } else {
       show(state, lastPayload);
@@ -216,9 +226,10 @@ function demo() {
   if (new URLSearchParams(location.search).get("demo") === "translate") {
     // Show each view directly: translating, a too-long error, translating, a hint.
     const views = [
-      ["transcribing", { activity: "translate", translate_label: "EN · Chat" }, 2200],
+      ["transcribing", { activity: "translate", translate_label: "EN · Chat", eta_ms: 2000 }, 2200],
       ["error", { error_key: "translate_too_long", hold_ms: 3500 }, 3500],
-      ["transcribing", { activity: "translate", translate_label: "RU · Raw" }, 2200],
+      ["transcribing", { activity: "action", action_label: "Prompt", eta_ms: 9000 }, 2200],
+      ["transcribing", { activity: "cleanup", eta_ms: null }, 2200],
       ["error", { error_key: "select_text_first", hold_ms: 3500 }, 3500],
       ["error", { error_key: "request_rejected", hold_ms: 1800 }, 1800],
     ];
