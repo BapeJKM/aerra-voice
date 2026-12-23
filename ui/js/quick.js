@@ -645,7 +645,18 @@ const toneList = h("div.tone-tabs", { role:"tablist", onkeydown:(e) => {
   next.click();
 } }, toneTabs);
 const noTones = h("span.no-tones", { hidden:true });
-document.getElementById("tabs").append(toneList, noTones);
+const tabsEl = document.getElementById("tabs"), tabsHome = tabsEl.nextElementSibling;
+tabsEl.append(toneList, noTones);
+// In a wide window tones and model stand in the header next to the languages, so both sheets are equally tall.
+// The same width is in quick.css.
+const wide = matchMedia("(min-width: 696px)");
+function placeTabs() {
+  const focused = tabsEl.contains(document.activeElement) ? document.activeElement : null;
+  if (wide.matches) langsBox.after(tabsEl); else tabsHome.before(tabsEl);
+  focused?.focus({ preventScroll: true });
+}
+wide.addEventListener("change", placeTabs);
+placeTabs();
 function chooseTone(style) {
   if (savingTranslationSetting || style === translationTone(currentModel(), settings?.translate?.style).style) return;
   sound.key("tab");
@@ -657,11 +668,13 @@ const YOU = { Russian:["ты","вы"], Ukrainian:["ти","ви"], Bulgarian:["т
   Italian:["tu","Lei"], Polish:["ty","Pan"], Czech:["ty","vy"], Portuguese:["você","o senhor"], Turkish:["sen","siz"], Dutch:["je","u"] };
 const you = () => YOU[(last?.target || target()).split(" (")[0]];
 let addressPicker = null;
+let tonePicker = null; // the same three tones as one button, for the header of a wide window
 let address = null;
 let menu = null;
 
 function buildMenus() {
   addressPicker?.el.remove();
+  tonePicker?.el.remove();
   menu?.el.remove();
   address = segmented(["auto", "informal", "formal"].map(value => ({
     value, label: t("address_" + value),
@@ -688,6 +701,8 @@ function buildMenus() {
   button.classList.add("icon-btn");
   button.replaceChildren(icon("more"));
   document.getElementById("window-tools").append(menu.el);
+  tonePicker = picker({ label:t("tr_tone"), value:"chat", options:[], width:170, onChange:chooseTone });
+  tonePicker.el.classList.add("quick-tone");
   addressPicker = picker({ label:t("tr_address"), value:"auto", options:[], width:190,
     buttonLabel:(o) => { const pair = you() ?? []; return o.value === "auto" ? pair.join(" / ") : pair[o.value === "formal" ? 1 : 0] ?? ""; },
     onChange:(formality) => saveTranslationSetting({ formality }) });
@@ -707,6 +722,9 @@ function syncTone() {
     tab.setAttribute("aria-selected", String(on));
     tab.tabIndex = on ? 0 : -1;
   }
+  tonePicker.setOptions(TONES.map(value => ({ value, label:t("tone_" + value), disabled:!available.includes(value) })), style);
+  tonePicker.el.querySelector("button").title = t("tone_hint_" + style);
+  tonePicker.el.hidden = local;
   toneList.hidden = local;
   noTones.hidden = !local;
   noTones.textContent = t("quick_no_tones");
@@ -838,7 +856,7 @@ function renderPickers() {
     modelPicker = translationControls(currentModel(), settings?.translate?.reasoning, chooseModel, true, true);
     modelPicker.el.classList.add("quick-model");
     buildMenus();
-    document.getElementById("tabs").append(addressPicker.el, modelPicker.effort, modelPicker.el);
+    document.getElementById("tabs").append(tonePicker.el, addressPicker.el, modelPicker.effort, modelPicker.el);
     langsBox.replaceChildren(sourcePicker.el, swapBtn, targetPicker.el);
   } else {
     sourcePicker.setOptions(sourceOptions(), prefs.source);
@@ -1398,7 +1416,7 @@ function resetWindow(hiding = true) {
   }
   translateAfterSave = false;
   if (output.classList.contains("muted")) result.hidden = true;
-  for (const control of [sourcePicker, targetPicker, modelPicker, addressPicker, menu]) control?.close();
+  for (const control of [sourcePicker, targetPicker, modelPicker, tonePicker, addressPicker, menu]) control?.close();
   stopAudio();
   closeDictionary(false);
   closeGlossary(false);
@@ -1491,7 +1509,7 @@ function applySettings(s) {
     closeDictionary(false);
   }
   if (settings?.ui_language !== s?.ui_language || modelChanged) {
-    for (const control of [sourcePicker, targetPicker, modelPicker, addressPicker, menu]) control?.close();
+    for (const control of [sourcePicker, targetPicker, modelPicker, tonePicker, addressPicker, menu]) control?.close();
     sourcePicker = null;
   }
   if (settings && ["speech_model","speech_voice","speech_format","default_voice"].some(k => settings.translate[k] !== s?.translate?.[k])) stopAudio();

@@ -252,10 +252,21 @@ body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%
 .quick .resize:hover { opacity: 1; background: none; }
 
 /* A wide window puts the sheets side by side. */
+.quick-tone { display: none; }
 @media (min-width: 696px) {
   .sheets { flex-direction: row; gap: 9px; }
   .sheet { flex: 1 1 0; }
+  /* Tone, address and model move up to the languages (placeTabs in quick.js). The three tabs become one list there. */
+  .quick-langs { flex-shrink: 999; min-width: 250px; } /* they give way before the name of the model does */
+  .quick-head .quick-tabs { flex: 0 1 auto; align-items: center; gap: 2px; height: 32px; min-width: 0; margin-left: 6px; cursor: default; }
+  .quick-head .tone-tabs { display: none; }
+  .quick-head .quick-tone:not([hidden]) { display: block; flex: none; }
+  .quick-head .quick-tabs .picker { margin-bottom: 0; }
+  .quick-head .quick-tabs .picker-btn { height: 32px; border-radius: 9px; }
+  .quick-head .no-tones { margin-right: 4px; white-space: nowrap; }
+  .gloss-open .quick-tabs { display: none; }
 }
+@media (min-width: 696px) and (max-width: 839px) { .quick-head .no-tones { display: none; } }
 @media (max-width: 515px) {
   .quick-hint:not(:empty) + .quick-count:not(.over) { display: none; }
   .quick-nav .icon-btn:is(.previous,.next) { display: none; }

@@ -2,13 +2,13 @@
 
 <p align="center">
   <a href="https://voice.aerra.io/">Website</a> &nbsp;·&nbsp;
-  <a href="#download-0130">Download</a> &nbsp;·&nbsp;
+  <a href="#download-0131">Download</a> &nbsp;·&nbsp;
   <a href="#quick-start">Quick start</a> &nbsp;·&nbsp;
   <a href="#translate-in-any-app">Translation</a> &nbsp;·&nbsp;
   <a href="#live-captions">Captions</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30">Release notes</a>
+  <a href="https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.31">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -19,14 +19,14 @@ On Windows, live captions show what a video, a call or your microphone is saying
 
 Speech recognition runs on your computer and works offline. Translation uses your own [OpenRouter key](https://openrouter.ai/settings/keys) or a model you download. Read-aloud needs the key.
 
-## Download 0.1.30
+## Download 0.1.31
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.30/AerraVoiceSetup-0.1.30.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.30/AerraVoice-0.1.30-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.31/AerraVoiceSetup-0.1.31.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.31/AerraVoice-0.1.31-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.31) list file checksums.
 
 ## Windows shortcuts
 
@@ -152,7 +152,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Download `AerraVoice-0.1.30-source.zip` for both Windows and macOS from the [0.1.30 release](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30).
+Download `AerraVoice-0.1.31-source.zip` for both Windows and macOS from the [0.1.31 release](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.31).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts, [keyboard recordings](ui/js/sounds/CREDITS.md) and separately downloaded models keep their own licenses.
 
