@@ -8,7 +8,7 @@
   <a href="#live-captions">Captions</a> &nbsp;·&nbsp;
   <a href="#privacy">Privacy</a> &nbsp;·&nbsp;
   <a href="#source-and-license">Source</a> &nbsp;·&nbsp;
-  <a href="https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.30">Release notes</a>
+  <a href="https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30">Release notes</a>
 </p>
 
 Hold a key, say what you want to write and let go. The text appears where your cursor is, in any app: a chat, an email, a code editor, a form.
@@ -23,10 +23,10 @@ Speech recognition runs on your computer and works offline. Translation uses you
 
 | Platform | Installer | Dictation key |
 | :--- | :--- | :--- |
-| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.30/AerraVoiceSetup-0.1.30.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
-| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/voice-typer-releases/releases/download/aerra-voice-v0.1.30/AerraVoice-0.1.30-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
+| Windows 10 and 11, x64 | [**Download for Windows**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.30/AerraVoiceSetup-0.1.30.exe) · EXE | <kbd>Left Ctrl</kbd> + <kbd>Left Win</kbd> |
+| macOS 13.3+, Apple silicon | [**Download Mac preview**](https://github.com/BapeJKM/aerra-voice/releases/download/aerra-voice-v0.1.30/AerraVoice-0.1.30-macOS-arm64.dmg) · DMG | <kbd>Right Option</kbd> |
 
-The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.30) list file checksums.
+The Windows installer is unsigned, so SmartScreen may ask you to confirm. The Mac preview has an ad hoc signature and Apple has not notarized it. The [release notes](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30) list file checksums.
 
 ## Windows shortcuts
 
@@ -77,15 +77,17 @@ Aerra Voice translates with the same service as [Aerra Translator](https://trans
 
 | [Translate window](assets/quick.png) | [Hotkeys](assets/hotkeys.png) |
 | :--- | :--- |
-| [![Translate window with pinned languages at the top of the list](assets/quick.png)](assets/quick.png) | [![Hotkeys page with a Change button for each command](assets/hotkeys.png)](assets/hotkeys.png) |
+| [![Translate window with a German text and its English translation](assets/quick.png)](assets/quick.png) | [![Hotkeys page with the dictation keys lit on the keyboard](assets/hotkeys.png)](assets/hotkeys.png) |
 
-[![Translation settings: My languages, target language, model, tone, form of address and read-aloud voice](assets/translate.png)](assets/translate.png)
+[![Translation settings: My languages, target language, tone, form of address, glossary and live translation](assets/translate.png)](assets/translate.png)
 
 On Mac, the translate window and the next-language shortcut have default keys, and you can give dictation with translation a key of your own. Translating selected text in other apps is available on Windows, and so is **Correct keyboard layout**, which fixes a word typed in the wrong layout, for example `ghbdtn` instead of `привет`. It is on by default. Turn it off in Settings or list the apps to skip.
 
 ## Live captions
 
 Windows only. Open **Subtitles**, choose what to listen to (one app, all computer audio or a microphone) and start. App and computer audio may not work on Windows 10; the microphone does. Two lines of text stay on top of your other windows.
+
+[![Subtitles page with English captions and a Spanish translation over a video, and the transcript below](assets/captions.png)](assets/captions.png)
 
 - **Original, translation or both.** The speech model runs on your computer. Pick the translation model for each session.
 - **Nothing instead of a guess.** Speech models tend to turn music, game sound and laughter into invented phrases. When the speech was not clearly recognized, the captions stay empty. Shouts over loud sound can be missed for the same reason.
@@ -140,7 +142,7 @@ Aerra Voice is free. OpenRouter bills your account for each translation and read
 
 On Windows, version 0.1.25 and later check for updates automatically. Click **Update** on Home to install the new version and restart Aerra Voice. To check manually, open **Settings > About**.
 
-Versions up to 0.1.24 have no automatic updates. Install the current version over them once, then use **Update** on Home for future versions. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/voice-typer-releases/releases).
+Versions up to 0.1.24 have no automatic updates. Install the current version over them once, then use **Update** on Home for future versions. On the Mac, download the new disk image and replace the app. Your settings, dictionary and history stay in every case. Older builds are under [All releases](https://github.com/BapeJKM/aerra-voice/releases).
 
 </details>
 
@@ -150,7 +152,7 @@ Explore the [Rust and Tauri application](src-tauri/src), the [desktop interface]
 
 To build for Apple silicon, run the [macOS workflow](.github/workflows/macos.yml) from the Actions tab in your fork. It prepares the native libraries, runs the tests, transcribes synthesized speech and uploads the disk image as a workflow artifact.
 
-Download `AerraVoice-0.1.30-source.zip` for both Windows and macOS from the [0.1.30 release](https://github.com/BapeJKM/voice-typer-releases/releases/tag/aerra-voice-v0.1.30).
+Download `AerraVoice-0.1.30-source.zip` for both Windows and macOS from the [0.1.30 release](https://github.com/BapeJKM/aerra-voice/releases/tag/aerra-voice-v0.1.30).
 
 Aerra Voice is free software. You can redistribute it and modify it under the [GNU General Public License, version 3 only](LICENSE) (GPL-3.0-only). It comes without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. [Third-party components](THIRD_PARTY.md), fonts, [keyboard recordings](ui/js/sounds/CREDITS.md) and separately downloaded models keep their own licenses.
 
