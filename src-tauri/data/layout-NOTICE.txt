@@ -1,4 +1,4 @@
-layout-conversation.bin and layout-shared.bin
+layout-conversation.bin, layout-shared.bin, layout-long.bin and layout-words.bin
 Derived from Hermit Dave's FrequencyWords, 2018 English, Russian and Ukrainian
 data, based on OpenSubtitles 2018 (OPUS). Thanks to OpenSubtitles.
 https://github.com/hermitdave/FrequencyWords
@@ -6,6 +6,11 @@ https://www.opensubtitles.org/
 Normalized and packed by Aerra Voice. The conversation file covers short tokens.
 The shared file records relative usage of longer Russian and Ukrainian words
 that use identical keys, indexed by a truncated SHA-256 digest.
+The long file records which longer Russian and Ukrainian words were seen,
+indexed the same way.
+The words file lists every English, Russian and Ukrainian word seen at least
+three times (twice in the smaller Ukrainian sample), front coded, each with a
+one-byte log frequency (bench/layout_lexicon.py).
 Includes rare token presence from the full 2018 files beyond the top 50,000.
 Russian and Ukrainian rows are filtered for cross-language leakage
 (letters a language lacks, and frequency explained by the other sample).

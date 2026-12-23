@@ -2,9 +2,12 @@ import { picker } from "../picker.js";
 import { h, formatBytes } from "../dom.js";
 import { invoke, bufferedEvents } from "../ipc.js";
 import { t, getLanguage, modelName } from "../i18n.js";
+import { strain } from "../model-fit.js";
 
 export function recommendedModel(model, hardware) {
-  // Ribbon and GigaAM run well on any computer; GigaAM is the most accurate on Russian and English.
+  // Never one this computer struggles with.
+  if (strain(model, hardware)) return false;
+  // Ribbon and GigaAM need no graphics card; GigaAM is the most accurate on Russian and English.
   if (model.id === "ribbon-1" || model.id === "gigaam-ml-2") return true;
   if (!hardware) return model.recommended;
   if (!model.id.startsWith("edit-")) {
@@ -13,6 +16,13 @@ export function recommendedModel(model, hardware) {
   }
   return model.id === hardware.editor ||
     (model.id === "edit-qwen-4" && hardware.editor === "edit-ow-4");
+}
+
+/** The cleanup model to select: the user's own choice, then one already on disk, then the recommended one. */
+export function editorModel(chosen, models, hardware) {
+  if (chosen) return chosen;
+  const ready = models.filter(m => m.id.startsWith("edit-") && (m.installed || m.checking));
+  return (ready.find(m => m.id === hardware.editor) || ready[0])?.id || hardware.editor;
 }
 
 export async function setupModels(app) {
@@ -118,7 +128,8 @@ export async function setupModels(app) {
     function fill(field, editing, preferred) {
       const options=models.filter(m=>m.id.startsWith("edit-")===editing).map(m=>({
         value:m.id, label:modelName(m.id),
-        hint:[m.installed?t("setup_active"):size(m.size_bytes),recommendedModel(m,hardware)?t("recommended"):null]
+        hint:[m.installed?t("setup_active"):size(m.size_bytes),recommendedModel(m,hardware)?t("recommended"):null,
+          strain(m,hardware)&&t("fit_"+strain(m,hardware))]
           .filter(Boolean).join(" · ")
       }));
       if (editing) options.push({value:"",label:t("setup_opt")});
@@ -126,7 +137,8 @@ export async function setupModels(app) {
       field.menu.setOptions(options,field.value);
     }
     fill(speech,false,hardware.recognition);
-    fill(editor,true,hardware.ram_mb<6144?"":hardware.editor);
+    const chosen=app.settings.ai_cleanup.local_model;
+    fill(editor,true,hardware.ram_mb<6144&&!chosen?"":editorModel(chosen,models,hardware));
     events.flush();
     refresh();
   } catch(e){fail(e);}

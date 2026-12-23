@@ -108,8 +108,9 @@ impl Speech {
     }
 
     fn score(&mut self, frame: &[f32; FRAME]) -> f32 {
-        // A quiet player must not look like silence. The recent peak decays over a few seconds.
-        self.peak = frame.iter().fold(self.peak * 0.98, |p, x| p.max(x.abs()));
+        // A quiet player must not look like silence. The recent peak decays by 35 dB in a second, so a
+        // loud sound does not hide the voice after it.
+        self.peak = frame.iter().fold(self.peak * 0.88, |p, x| p.max(x.abs()));
         let gain = if (1e-5..0.1).contains(&self.peak) { 0.1 / self.peak } else { 1.0 };
         let mut audio = [0.0f32; CONTEXT + FRAME + 64];
         audio[..CONTEXT].copy_from_slice(&self.context);
@@ -157,13 +158,28 @@ impl Speech {
     }
 }
 
+/// Recognizer confidence that outweighs a doubt about the sound or the language.
+const SURE: f32 = 0.75;
+
 /// Recognizers answer noise with confident-looking words ("Thank you.", "Bu oldu."). A caption that
 /// was not clearly heard is not shown: the less the sound resembles speech, the surer the
-/// recognizer has to be. The same rule serves every model. Measured in docs/caption-noise.md.
-pub(super) fn heard(speech: f32, confidence: Option<f32>) -> bool {
+/// recognizer has to be. Models that report a trustworthy score get a higher limit. Measured in docs/caption-noise.md.
+pub(super) fn heard(speech: f32, confidence: Option<f32>, model: &str) -> bool {
     // Cloud models and Nemotron report no confidence, so the sound alone decides.
-    let confidence = confidence.unwrap_or(0.5);
-    confidence >= if speech < 0.2 { 0.75 } else { 0.28 }
+    let Some(confidence) = confidence else { return speech >= 0.2 };
+    // Whisper is unsure of right words too: a higher limit there costs up to 15% of them in noise.
+    let whisper = matches!(model, "base" | "small" | "medium" | "large-v3-turbo");
+    confidence >= if speech < 0.2 { SURE } else if whisper { 0.28 } else if speech >= 0.9 { 0.4 } else { 0.6 }
+}
+
+/// Letters that are too many for a slip of the recognizer.
+pub(super) const LONG: usize = 12;
+
+/// Whether a phrase in another language than its session is shown. It is usually an unclear
+/// phrase of the session's own language, so the recognizer has to be as sure as for sound that does
+/// not resemble speech. Nemotron reports no confidence, so there the phrase has to be long.
+pub(super) fn may_leave(text: &str, confidence: Option<f32>) -> bool {
+    confidence.map_or(super::language::letters(text) >= LONG, |confidence| confidence >= SURE)
 }
 
 /// Text that names a sound instead of saying something: "*music*", "[Applause]", a lone "Mm-hmm."
@@ -192,12 +208,25 @@ mod tests {
 
     #[test]
     fn unclear_captions_need_a_surer_recognizer() {
-        assert!(heard(0.9, Some(0.5)));
-        assert!(!heard(0.9, Some(0.2)));
+        let heard = |speech, confidence| super::heard(speech, confidence, "parakeet-ultra");
+        assert!(heard(0.95, Some(0.5)));
+        assert!(!heard(0.95, Some(0.3)));
+        assert!(!heard(0.5, Some(0.55)));
+        assert!(heard(0.5, Some(0.65)));
         assert!(!heard(0.05, Some(0.7)));
         assert!(heard(0.05, Some(0.8)));
         assert!(heard(0.9, None));
         assert!(!heard(0.05, None));
+        assert!(super::heard(0.5, Some(0.3), "small") && !super::heard(0.5, Some(0.2), "small"));
+    }
+
+    #[test]
+    fn another_language_needs_a_sure_recognizer_or_a_long_phrase() {
+        assert!(!may_leave("Что ты слышишь?", Some(0.53)));
+        assert!(may_leave("Что ты слышишь?", Some(0.93)));
+        // Nemotron wrote the first one for English under music.
+        assert!(!may_leave("بس كثير", None));
+        assert!(may_leave("Мадагаскар намного больше", None));
     }
 
     #[test]

@@ -1366,6 +1366,60 @@ mod tests {
         ],
     };
 
+    /// Serves "abc" in parts: each connection gets the next scripted answer and is then closed.
+    fn file_server(answers: &'static [&'static str]) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        let served = thread::spawn(move || answers.iter().map(|answer| {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut byte = [0];
+            while !request.ends_with(b"\r\n\r\n") {
+                stream.read_exact(&mut byte).unwrap();
+                request.push(byte[0]);
+            }
+            stream.write_all(answer.as_bytes()).unwrap();
+            String::from_utf8(request).unwrap().to_lowercase()
+        }).collect());
+        (url, served)
+    }
+
+    #[test]
+    fn interrupted_download_resumes_and_a_damaged_one_is_refused() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("encoder");
+        let asset = &TEST_MODEL.files[0];
+        let (_keep, cancel) = watch::channel(false);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let client = Client::builder().no_proxy().build().unwrap();
+        let (url, served) = file_server(&[
+            // The connection drops after one byte of three.
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\na",
+            "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 1-2/3\r\nContent-Length: 2\r\nConnection: close\r\n\r\nbc",
+            "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\nabd",
+            "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        ]);
+        let fetch = || runtime.block_on(fetch_file(&client, &url, &path, asset, &cancel, |_| {}));
+
+        assert_eq!(fetch(), Err(DOWNLOAD_FAILED));
+        assert_eq!(fs::read(&path).unwrap(), b"a");
+        assert_eq!(fetch(), Ok(()));
+        assert_eq!(fs::read(&path).unwrap(), b"abc");
+
+        fs::remove_file(&path).unwrap();
+        assert_eq!(fetch(), Err(CHECKSUM_MISMATCH));
+        // The caller deletes a damaged file; if it survived, it is refused again without a request.
+        assert_eq!(fetch(), Err(CHECKSUM_MISMATCH));
+        fs::remove_file(&path).unwrap();
+        assert_eq!(fetch(), Err(DOWNLOAD_FAILED));
+
+        let requests = served.join().unwrap();
+        assert!(!requests[0].contains("range:"));
+        assert!(requests[1].contains("range: bytes=1-"));
+        // Offline: nothing listens any more.
+        assert_eq!(fetch(), Err(DOWNLOAD_FAILED));
+    }
+
     #[test]
     fn preview_never_claims_unverified_files_are_installed() {
         let root = tempfile::tempdir().unwrap();

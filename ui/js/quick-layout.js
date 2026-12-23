@@ -1,14 +1,20 @@
 // Track physical typing only. Ill-timed replies must never edit a new draft.
+import { aboutToEdit } from "./field-undo.js";
+
+// A longer pause ends a run. The same limit as in desktop/layout.rs.
+const RUN_PAUSE = 10000;
+
 export function quickLayout(input, submit, enabled, invoke) {
   let run = null;
   let key = false;
+  let erase = false;
   let applying = false;
   let timer;
 
   function reset() {
     clearTimeout(timer);
     run = null;
-    key = false;
+    key = erase = false;
   }
 
   function current(edit) {
@@ -44,8 +50,9 @@ export function quickLayout(input, submit, enabled, invoke) {
     const expected = prefix.slice(0, start) + text + edit.value.slice(edit.end);
     applying = true;
     try {
+      // This replacement is an undo step of its own.
+      aboutToEdit(input);
       input.setSelectionRange(start, edit.end);
-      // Keep this replacement as a separate native undo step.
       if (!document.execCommand("insertText", false, text) && input.value === edit.value) {
         input.setRangeText(text, start, edit.end, "end");
       }
@@ -65,20 +72,32 @@ export function quickLayout(input, submit, enabled, invoke) {
   }
 
   input.addEventListener("keydown", e => {
-    key = e.isTrusted && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey && e.key.length === 1;
-    if (!key && e.key !== "Shift" && e.key !== "Enter") reset();
+    const plain = e.isTrusted && !e.isComposing && !e.ctrlKey && !e.altKey && !e.metaKey;
+    key = plain && e.key.length === 1;
+    erase = plain && e.key === "Backspace";
+    if (!key && !erase && e.key !== "Shift" && e.key !== "Enter") reset();
   });
-  input.addEventListener("keyup", () => { key = false; });
+  input.addEventListener("keyup", () => { key = erase = false; });
   input.addEventListener("input", e => {
     if (applying) return;
     const prior = run;
     const typed = key && enabled() && e.isTrusted && !e.isComposing
       && e.inputType === "insertText" && e.data?.length === 1;
+    const erased = erase && enabled() && e.isTrusted && !e.isComposing && e.inputType === "deleteContentBackward";
     reset();
     const end = input.selectionEnd;
     const value = input.value;
-    if (!typed || end !== input.selectionStart || (end < value.length && !/\s/u.test(value[end]))) return;
-    const contiguous = prior && performance.now() - prior.time < 2000 && prior.end + 1 === end
+    if (!(typed || erased) || end !== input.selectionStart || (end < value.length && !/\s/u.test(value[end]))) return;
+    const recent = prior && performance.now() - prior.time < RUN_PAUSE;
+    if (erased) {
+      // One typed character less, the rest of the word is still this run.
+      if (recent && prior.end - 1 === end && prior.value.slice(0, end) === value.slice(0, end)
+        && prior.value.slice(prior.end) === value.slice(end)) {
+        run = { value, end, typed: Math.max(prior.typed - 1, 0), time: performance.now() };
+      }
+      return;
+    }
+    const contiguous = recent && prior.end + 1 === end
       && prior.value === value.slice(0, end - 1) + value.slice(end);
     run = { value, end, typed: contiguous ? Math.min(prior.typed + 1, 64) : 1, time: performance.now() };
     if (run.typed >= 3) timer = setTimeout(flush, e.data === " " ? 24 : 650);

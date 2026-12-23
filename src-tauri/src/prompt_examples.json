@@ -1,0 +1,80 @@
+{
+ "ru": [
+  [
+   "Слушай, а давай кнопку «Оплатить» сделаем, ну, пошире, прям на всю ширину карточки. Только на телефоне, на компьютере нормально.",
+   "Сделай кнопку «Оплатить» на телефоне шириной во всю карточку. На компьютере всё нормально."
+  ],
+  [
+   "Ну смотри, в приложении погоды карта грузится долго, секунд пять, наверное, из-за картинок. Сначала замерь, сколько весит страница, потом сожми картинки в PNG, ой, нет, в WebP. Иконки не трогай, и скажи потом, насколько стало быстрее.",
+   "Ускорь загрузку карты в приложении погоды.\n\n**Проблема:** карта грузится секунд пять. Наверное, дело в картинках.\n\n**Порядок работы:**\n1. Замерь, сколько весит страница.\n2. Сожми картинки в WebP.\n3. Скажи, насколько стало быстрее.\n\n**Ограничения:** иконки не трогай."
+  ],
+  [
+   "А как у нас, э-э, считается скидка для постоянных клиентов? Может, я забыл её включить. Объясни в двух словах, скидку ко дню города не считай.",
+   "Объясни в двух словах, как у нас считается скидка для постоянных клиентов, без скидки ко дню города. Может, я забыл её включить."
+  ],
+  [
+   "Сделай функцию, которая считает слова. Вот, дал ей мама мыла раму, получил три. Дал пустую строку, получил ноль. И отдельно обнови версию в changelog до 2.4.",
+   "Напиши функцию, которая считает слова, и отдельно обнови версию в changelog до 2.4.\n\n**Примеры:**\n- `мама мыла раму` → `3`\n- пустая строка → `0`"
+  ],
+  [
+   "Так, расскажу про проект, это сайт школы танцев, сделан на WordPress, двадцать групп. Родители жалуются, что расписание с телефона не читается, таблица уезжает вбок. Жаловались человек пять, может, шесть. Сделай, чтобы читалось. Я бы показывал группы карточками, но если есть вариант лучше, сначала предложи его, а потом делай. Ещё форма записи. Она шлёт заявки на старую почту, а надо на новую, info@dance.example. Текст формы не меняй, его писала директор, Анна Львовна. Наверное, надо ещё проверить форму на айфоне. И в конце напиши простыми словами, что изменилось.",
+   "Исправь расписание и форму записи на сайте школы танцев. Сайт сделан на WordPress, в школе двадцать групп.\n\n**Проблема:**\n- Расписание не читается с телефона: таблица уезжает вбок. На это жалуются родители, человек пять, может, шесть.\n- Форма записи шлёт заявки на старую почту.\n\n**Ожидаемый результат:** расписание удобно читать с телефона, а заявки приходят на новую почту, info@dance.example.\n\n**Порядок работы:**\n1. Для расписания я бы показывал группы карточками. Если есть вариант лучше, сначала предложи его, а потом делай.\n2. Исправь почту в форме. Наверное, её надо ещё проверить на айфоне.\n3. В конце напиши простыми словами, что изменилось.\n\n**Ограничения:** текст формы не меняй, его писала директор, Анна Львовна."
+  ],
+  [
+   "Значит так, по ветклинике накопилось три вещи. Первое, запись на приём. В списке врачей до сих пор висит доктор Белова, она уволилась в мае. Убери её из списка, но старые приёмы к ней не удаляй, они нужны для истории. Второе, напоминания. Сейчас СМС уходит за час до приёма, люди не успевают. Надо за сутки, и, наверное, ещё одно утром, тут посоветуй сам. И третье, прайс. Он лежит картинкой, с телефона не прочитать. Сделай таблицей, цены возьми из файла prices.xlsx. А, и по записи ещё, кнопку «Отменить» никто не находит, подними её наверх. Сайт у нас на Laravel. Всё делай в отдельной ветке и ничего не публикуй, пока я не посмотрю.",
+   "Исправь на сайте ветклиники запись на приём, напоминания и прайс. Сайт сделан на Laravel.\n\n## Запись на приём\nУбери доктора Белову из списка врачей и подними кнопку «Отменить» наверх.\n\n**Проблема:** Белова уволилась в мае, но до сих пор есть в списке, а кнопку «Отменить» никто не находит.\n\n**Ограничения:** старые приёмы к Беловой не удаляй, они нужны для истории.\n\n## Напоминания\nОтправляй СМС за сутки до приёма, а не за час. Наверное, нужно ещё одно утром, тут посоветуй сам.\n\n**Проблема:** за час люди не успевают.\n\n## Прайс\nСделай прайс таблицей, цены возьми из файла prices.xlsx.\n\n**Проблема:** сейчас он лежит картинкой, с телефона его не прочитать.\n\n## Для всех задач\n**Ограничения:** делай всё в отдельной ветке и ничего не публикуй, пока я не посмотрю."
+  ]
+ ],
+ "uk": [
+  [
+   "Слухай, а давай кнопку «Оплатити» зробимо, ну, ширшою, прям на всю ширину картки. Тільки на телефоні, на комп'ютері нормально.",
+   "Зроби кнопку «Оплатити» на телефоні завширшки на всю картку. На комп'ютері все нормально."
+  ],
+  [
+   "Ну дивись, у застосунку погоди карта вантажиться довго, секунд п'ять, мабуть, через картинки. Спочатку заміряй, скільки важить сторінка, потім стисни картинки в PNG, ой, ні, у WebP. Іконки не чіпай, і скажи потім, наскільки стало швидше.",
+   "Пришвидш завантаження карти в застосунку погоди.\n\n**Проблема:** карта вантажиться секунд п'ять. Мабуть, справа в картинках.\n\n**Порядок роботи:**\n1. Заміряй, скільки важить сторінка.\n2. Стисни картинки у WebP.\n3. Скажи, наскільки стало швидше.\n\n**Обмеження:** іконки не чіпай."
+  ],
+  [
+   "А як у нас, е-е, рахується знижка для постійних клієнтів? Може, я забув її увімкнути. Поясни двома словами, знижку до дня міста не рахуй.",
+   "Поясни двома словами, як у нас рахується знижка для постійних клієнтів, без знижки до дня міста. Може, я забув її увімкнути."
+  ],
+  [
+   "Зроби функцію, яка рахує слова. Ось, дав їй мама мила раму, отримав три. Дав порожній рядок, отримав нуль. І окремо онови версію в changelog до 2.4.",
+   "Напиши функцію, яка рахує слова, і окремо онови версію в changelog до 2.4.\n\n**Приклади:**\n- `мама мила раму` → `3`\n- порожній рядок → `0`"
+  ],
+  [
+   "Так, розповім про проєкт, це сайт школи танців, зроблений на WordPress, двадцять груп. Батьки скаржаться, що розклад з телефона не читається, таблиця з'їжджає вбік. Скаржилися людей п'ять, може, шість. Зроби, щоб читалося. Я б показував групи картками, але якщо є кращий варіант, спочатку запропонуй його, а потім роби. Ще форма запису. Вона шле заявки на стару пошту, а треба на нову, info@dance.example. Текст форми не змінюй, його писала директорка, Ганна Львівна. Мабуть, треба ще перевірити форму на айфоні. І в кінці напиши простими словами, що змінилося.",
+   "Виправ розклад і форму запису на сайті школи танців. Сайт зроблений на WordPress, у школі двадцять груп.\n\n**Проблема:**\n- Розклад не читається з телефона: таблиця з'їжджає вбік. На це скаржаться батьки, людей п'ять, може, шість.\n- Форма запису шле заявки на стару пошту.\n\n**Очікуваний результат:** розклад зручно читати з телефона, а заявки приходять на нову пошту, info@dance.example.\n\n**Порядок роботи:**\n1. Для розкладу я б показував групи картками. Якщо є кращий варіант, спочатку запропонуй його, а потім роби.\n2. Виправ пошту у формі. Мабуть, її треба ще перевірити на айфоні.\n3. У кінці напиши простими словами, що змінилося.\n\n**Обмеження:** текст форми не змінюй, його писала директорка, Ганна Львівна."
+  ],
+  [
+   "Значить так, по ветклініці назбиралося три речі. Перше, запис на прийом. У списку лікарів досі висить лікарка Бєлова, вона звільнилася у травні. Прибери її зі списку, але старі прийоми до неї не видаляй, вони потрібні для історії. Друге, нагадування. Зараз СМС іде за годину до прийому, люди не встигають. Треба за добу, і, мабуть, ще одне вранці, тут порадь сам. І третє, прайс. Він лежить картинкою, з телефона не прочитати. Зроби таблицею, ціни візьми з файлу prices.xlsx. А, і по запису ще, кнопку «Скасувати» ніхто не знаходить, підніми її нагору. Сайт у нас на Laravel. Усе роби в окремій гілці й нічого не публікуй, поки я не подивлюся.",
+   "Виправ на сайті ветклініки запис на прийом, нагадування і прайс. Сайт зроблений на Laravel.\n\n## Запис на прийом\nПрибери лікарку Бєлову зі списку лікарів і підніми кнопку «Скасувати» нагору.\n\n**Проблема:** Бєлова звільнилася у травні, але досі є у списку, а кнопку «Скасувати» ніхто не знаходить.\n\n**Обмеження:** старі прийоми до Бєлової не видаляй, вони потрібні для історії.\n\n## Нагадування\nНадсилай СМС за добу до прийому, а не за годину. Мабуть, потрібне ще одне вранці, тут порадь сам.\n\n**Проблема:** за годину люди не встигають.\n\n## Прайс\nЗроби прайс таблицею, ціни візьми з файлу prices.xlsx.\n\n**Проблема:** зараз він лежить картинкою, з телефона його не прочитати.\n\n## Для всіх завдань\n**Обмеження:** роби все в окремій гілці й нічого не публікуй, поки я не подивлюся."
+  ]
+ ],
+ "en": [
+  [
+   "Hey, let's make the Pay button, um, wider, like the full width of the card. Only on phones, on desktop it's fine.",
+   "Make the Pay button as wide as the card on phones. On desktop it's fine."
+  ],
+  [
+   "So look, in the weather app the map loads slowly, like five seconds, probably because of the images. First measure how much the page weighs, then compress the images to PNG, oh no, to WebP. Don't touch the icons, and tell me afterwards how much faster it got.",
+   "Speed up the map loading in the weather app.\n\n**Problem:** the map takes about five seconds to load. It's probably the images.\n\n**Order of work:**\n1. Measure how much the page weighs.\n2. Compress the images to WebP.\n3. Tell me how much faster it got.\n\n**Constraints:** don't touch the icons."
+  ],
+  [
+   "And how do we, uh, calculate the discount for regular customers? Maybe I forgot to turn it on. Explain it briefly, leave out the city day discount.",
+   "Explain briefly how we calculate the discount for regular customers, leaving out the city day discount. Maybe I forgot to turn it on."
+  ],
+  [
+   "Make a function that counts words. Like, I give it the cat sat, I get three. I give it an empty string, I get zero. And separately bump the version in the changelog to 2.4.",
+   "Write a function that counts words, and separately bump the version in the changelog to 2.4.\n\n**Examples:**\n- `the cat sat` → `3`\n- an empty string → `0`"
+  ],
+  [
+   "Okay, about the project, it's a website for a dance school, built on WordPress, twenty groups. Parents complain that the schedule is unreadable on a phone, the table slides off to the side. About five people complained, maybe six. Make it readable. I'd show the groups as cards, but if there's a better option, suggest it first and then do it. Also the sign-up form. It sends requests to the old email and it should be the new one, info@dance.example. Don't change the form text, the director wrote it, Anna Lvovna. We should probably also check the form on an iPhone. And at the end write in plain words what changed.",
+   "Fix the schedule and the sign-up form on the dance school website. The site is built on WordPress, the school has twenty groups.\n\n**Problem:**\n- The schedule is unreadable on a phone: the table slides off to the side. Parents complain about it, about five people, maybe six.\n- The sign-up form sends requests to the old email.\n\n**Expected result:** the schedule is easy to read on a phone, and requests arrive at the new email, info@dance.example.\n\n**Order of work:**\n1. For the schedule, I'd show the groups as cards. If there's a better option, suggest it first and then do it.\n2. Fix the email in the form. We should probably also check it on an iPhone.\n3. At the end write in plain words what changed.\n\n**Constraints:** don't change the form text, the director, Anna Lvovna, wrote it."
+  ],
+  [
+   "Okay so, three things piled up for the vet clinic. First, booking. The list of doctors still shows Doctor Belova, she left in May. Take her off the list, but don't delete the old appointments with her, we need them for the history. Second, reminders. The text message goes out an hour before the appointment and people don't make it. It should be a day before, and probably one more in the morning, advise me on that. And third, the price list. It's a picture, you can't read it on a phone. Make it a table, take the prices from the file prices.xlsx. Oh, and about booking again, nobody finds the Cancel button, move it to the top. The site runs on Laravel. Do everything in a separate branch and don't publish anything until I've looked at it.",
+   "Fix booking, reminders and the price list on the vet clinic website. The site runs on Laravel.\n\n## Booking\nTake Doctor Belova off the list of doctors and move the Cancel button to the top.\n\n**Problem:** Belova left in May but is still on the list, and nobody finds the Cancel button.\n\n**Constraints:** don't delete the old appointments with Belova, we need them for the history.\n\n## Reminders\nSend the text message a day before the appointment, not an hour before. We probably need one more in the morning, advise me on that.\n\n**Problem:** with an hour's notice people don't make it.\n\n## Price list\nMake the price list a table, take the prices from the file prices.xlsx.\n\n**Problem:** now it's a picture, you can't read it on a phone.\n\n## For all jobs\n**Constraints:** do everything in a separate branch and don't publish anything until I've looked at it."
+  ]
+ ]
+}

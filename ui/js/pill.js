@@ -8,15 +8,28 @@ import { t, setLanguage } from "./i18n.js";
 import { isLong, startCountdown } from "./eta.js";
 import { createLevelShaper } from "./level.js";
 
-const BAR_COUNT = 14;
+const BAR_COUNT = 28;
+const MARK_COUNT = 46;
+// Cyan to violet, left to right: the backlight of the keyboard on the Hotkeys page.
+const hue = (part) => `--hue:${Math.round(188 + 70 * part)}`;
 const pill = document.getElementById("pill");
 const label = document.getElementById("label");
 const longText = document.getElementById("long-text");
-const longBar = document.getElementById("long-bar");
+// The wait is drawn as the recorded phrase filling up like in a player.
+const longTrack = document.getElementById("long-track");
+const marks = Array.from({ length: MARK_COUNT }, (_, i) => {
+  const mark = longTrack.appendChild(document.createElement("i"));
+  mark.style.cssText = `--tall:${Math.round(24 + 76 * Math.abs(Math.sin(i * .83) * Math.cos(i * .31 + .5)))}%;--at:${i};${hue(i / MARK_COUNT)}`;
+  return mark;
+});
 const longTime = document.getElementById("long-time");
 let stopCountdown = () => {};
 const barsEl = document.getElementById("bars");
-const bars = Array.from({ length: BAR_COUNT }, () => barsEl.appendChild(document.createElement("i")));
+const bars = Array.from({ length: BAR_COUNT }, (_, i) => {
+  const bar = barsEl.appendChild(document.createElement("i"));
+  bar.style.cssText = hue(i / BAR_COUNT);
+  return bar;
+});
 const levels = new Array(BAR_COUNT).fill(0);
 
 const lockHint = document.getElementById("lock-hint");
@@ -34,12 +47,15 @@ loadingText.className = "loading-text";
 let stage = null;
 let translateKey = null;
 let noticeTimer = 0;
-const notice = document.getElementById("notice");
+const noticeTarget = document.getElementById("notice-target");
+const noticeTone = document.getElementById("notice-tone");
+const errMark = document.getElementById("err-mark");
 const errText = document.getElementById("err-text");
 const trWord = document.getElementById("tr-word");
 const trTarget = document.getElementById("tr-target");
 /** Translate errors the user can act on; shown as text, not just the red icon. */
-const INFO_ERRORS = new Set(["select_text_first", "translate_same_language"]);
+const INFO_ERRORS = new Set(["select_text_first", "translate_same_language",
+  "editor_missing", "local_edit_failed", "cloud_edit_failed"]);
 
 /** The translate target or tone changed: show the new label (e.g. "RU · Chat") for 1.2 s. */
 async function onTranslate(s) {
@@ -51,7 +67,9 @@ async function onTranslate(s) {
   if (!changed || state !== "idle") return;
   const status = await invoke("get_status").catch(() => null);
   if (!status?.translate_label) return;
-  notice.textContent = status.translate_label;
+  const [target, ...style] = status.translate_label.split(" · ");
+  noticeTarget.textContent = target;
+  noticeTone.textContent = style.join(" · ");
   label.textContent = status.translate_label;
   pill.dataset.state = "notice";
   clearTimeout(noticeTimer);
@@ -81,8 +99,8 @@ function show(next, payload = {}) {
       const time = short.replace(/^≈\s*/, "");
       longTime.textContent = time;
       label.textContent = t("long_wait") + ", " + (time || text);
-      longBar.style.transform = `scaleX(${progress ?? 0})`;
-      longBar.parentElement.classList.toggle("indeterminate", progress === null);
+      marks.forEach((mark, i) => mark.classList.toggle("on", progress !== null && i / MARK_COUNT < progress));
+      longTrack.classList.toggle("indeterminate", progress === null);
     });
     return;
   }
@@ -96,6 +114,7 @@ function show(next, payload = {}) {
     trTarget.textContent = target;
     spoken = t("pill_translating") + (target ? " " + target : "");
   }
+  pill.style.removeProperty("--w");
   pill.removeAttribute("data-msg");
   pill.removeAttribute("data-info");
   if (next === "error") {
@@ -103,13 +122,17 @@ function show(next, payload = {}) {
     const msg = payload.error_key && t(key) !== key ? t(key) : "";
     errText.textContent = msg;
     pill.toggleAttribute("data-msg", !!msg);
-    pill.toggleAttribute("data-info", INFO_ERRORS.has(payload.error_key));
+    const info = INFO_ERRORS.has(payload.error_key);
+    pill.toggleAttribute("data-info", info);
+    errMark.textContent = info ? "i" : "!";
     if (msg) spoken = msg;
     // The backend returns to idle after hold_ms; this is only a fallback.
     errorTimer = setTimeout(() => show("idle"), (payload.hold_ms || 1800) + 400);
   }
   if (next !== "recording") levels.fill(0);
   pill.dataset.state = view;
+  // An error is as wide as its message, up to the width of the window.
+  if (view === "error" && errText.textContent) pill.style.setProperty("--w", Math.min(212, Math.ceil(errText.scrollWidth) + 58) + "px");
   label.textContent = view === "hidden" ? "" : spoken + (locked ? ", " + t("pill_locked") : "");
 }
 
@@ -148,9 +171,9 @@ function onLevel(level) {
   const half = BAR_COUNT / 2;
   bars.forEach((bar, i) => {
     const age = Math.abs(i - half + 0.5);
-    const v = levels[BAR_COUNT - 1 - Math.floor(age * 2)] ?? 0;
-    const falloff = 1 - (age / (half + 1)) ** 2 * 0.6;
-    bar.style.transform = `scaleY(${Math.max(0.1, v * falloff)})`;
+    const v = levels[BAR_COUNT - 1 - Math.floor(age * 1.6)] ?? 0;
+    const falloff = 1 - (age / (half + 2)) ** 2 * 0.72;
+    bar.style.transform = `scaleY(${Math.max(0.09, v * falloff)})`;
   });
 }
 

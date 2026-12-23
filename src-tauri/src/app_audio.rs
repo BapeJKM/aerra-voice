@@ -18,7 +18,7 @@ use std::{
     time::Duration,
 };
 use windows::{
-    core::{IUnknown, Interface, Ref, HRESULT},
+    core::{IUnknown, Interface, Ref, GUID, HRESULT},
     Win32::{
         Foundation::{E_FAIL, HANDLE as ComHandle},
         Media::Audio::{
@@ -26,7 +26,7 @@ use windows::{
             AudioSessionStateExpired, IActivateAudioInterfaceAsyncOperation,
             IActivateAudioInterfaceCompletionHandler,
             IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
-            IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, MMDeviceEnumerator,
+            IAudioSessionControl2, IAudioSessionManager2, IMMDeviceEnumerator, ISimpleAudioVolume, MMDeviceEnumerator,
             AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED,
             AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM, AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
             AUDCLNT_STREAMFLAGS_LOOPBACK, AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
@@ -65,7 +65,7 @@ use windows_sys::Win32::{
         },
     },
     UI::WindowsAndMessaging::{
-        DestroyIcon, EnumWindows, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextLengthW,
+        DestroyIcon, EnumChildWindows, EnumWindows, GetIconInfo, GetWindow, GetWindowLongW, GetWindowTextLengthW,
         GetWindowThreadProcessId, IsWindowVisible, PrivateExtractIconsW, GWL_EXSTYLE, GW_OWNER,
         ICONINFO, WS_EX_TOOLWINDOW,
     },
@@ -91,6 +91,8 @@ const BROWSERS: [&str; 9] = [
 #[derive(Clone, Debug, Serialize)]
 pub struct App {
     pub id: String,
+    /// File name in lower case. It still names the program after a restart.
+    pub exe: String,
     pub name: String,
     pub browser: bool,
     pub audible: bool,
@@ -250,8 +252,47 @@ fn is_own(
 
 /// Process IDs with a live audio session on an active output, and whether one is playing.
 fn session_owners() -> windows::core::Result<HashMap<u32, bool>> {
-    let _apartment = Apartment::enter();
     let mut owners = HashMap::new();
+    each_session(|pid, playing, _| *owners.entry(pid).or_default() |= playing)?;
+    Ok(owners)
+}
+
+/// Whether everything `tree` plays now (without a tree: everything but this app) is muted in the
+/// Windows mixer. The capture then gets digital silence, whatever the program says.
+fn muted(tree: Option<u32>) -> bool {
+    let mut playing = Vec::new();
+    let _apartment = Apartment::enter();
+    let listed = each_session(|pid, active, control| {
+        if active {
+            let silent = control.cast::<ISimpleAudioVolume>().is_ok_and(|volume| unsafe {
+                volume.GetMute().is_ok_and(|on| on.as_bool()) || volume.GetMasterVolume().is_ok_and(|level| level == 0.0)
+            });
+            playing.push((pid, silent));
+        }
+    });
+    if listed.is_err() || !playing.iter().any(|(_, silent)| *silent) {
+        return false;
+    }
+    all_muted(&playing, tree, std::process::id(), &processes(), &started)
+}
+
+fn all_muted(
+    playing: &[(u32, bool)],
+    tree: Option<u32>,
+    own: u32,
+    table: &HashMap<u32, Process>,
+    started: &impl Fn(u32) -> Option<u64>,
+) -> bool {
+    let mut heard = playing.iter().filter(|(pid, _)| {
+        let inside = |root| ancestors(*pid, table, false, started).contains(&root);
+        tree.map_or_else(|| !inside(own), inside)
+    }).peekable();
+    heard.peek().is_some() && heard.all(|(_, silent)| *silent)
+}
+
+/// Visits every live audio session of a program: its process, whether it plays, its controls.
+fn each_session(mut visit: impl FnMut(u32, bool, &IAudioSessionControl2)) -> windows::core::Result<()> {
+    let _apartment = Apartment::enter();
     unsafe {
         let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
         let endpoints = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
@@ -282,11 +323,11 @@ fn session_owners() -> windows::core::Result<HashMap<u32, bool>> {
                 {
                     continue;
                 }
-                *owners.entry(pid).or_default() |= state == AudioSessionStateActive;
+                visit(pid, state == AudioSessionStateActive, &control);
             }
         }
     }
-    Ok(owners)
+    Ok(())
 }
 
 /// Windows shell processes own windows but are not programs a user would caption.
@@ -373,6 +414,53 @@ pub fn list() -> Result<Vec<App>> {
     Ok(apps)
 }
 
+/// What captions started by the shortcut listen to.
+pub enum Front {
+    Program(App),
+    /// The desktop, the taskbar and Aerra Voice itself have no sound of their own to caption.
+    Computer,
+    /// The program closed before it could be named.
+    Gone,
+}
+
+/// The program that owns the window, as the same entry `list` would give for it.
+pub fn in_front(window: Option<usize>) -> Front {
+    let Some(window) = window else { return Front::Computer };
+    let table = processes();
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window as _, &mut pid) };
+    // Store apps draw inside a window of the system. Their own process owns a child of it.
+    if table.get(&pid).is_some_and(|p| p.exe == "applicationframehost.exe") {
+        unsafe extern "system" fn visit(hwnd: *mut c_void, found: isize) -> i32 {
+            let found = &mut *(found as *mut (u32, u32));
+            GetWindowThreadProcessId(hwnd, &mut found.1);
+            i32::from(found.1 == found.0)
+        }
+        let mut found = (pid, pid);
+        unsafe { EnumChildWindows(window as _, Some(visit), &mut found as *mut (u32, u32) as isize) };
+        pid = found.1;
+    }
+    match front_root(pid, std::process::id(), &table, &started) {
+        Some(root) => describe(root, false, &table).map_or(Front::Gone, Front::Program),
+        None => Front::Computer,
+    }
+}
+
+/// The root process of the program that owns a window. None for Windows itself and Aerra Voice.
+fn front_root(
+    pid: u32,
+    own: u32,
+    table: &HashMap<u32, Process>,
+    started: &impl Fn(u32) -> Option<u64>,
+) -> Option<u32> {
+    let exe = table.get(&pid)?.exe.as_str();
+    let ours = is_own(pid, own, table, started) || table.get(&own).is_some_and(|p| p.exe == exe);
+    if ours || SHELL.contains(&exe) {
+        return None;
+    }
+    ancestors(pid, table, true, started).last().copied()
+}
+
 fn describe(pid: u32, audible: bool, table: &HashMap<u32, Process>) -> Option<App> {
     let process = Owned::open(pid, PROCESS_QUERY_LIMITED_INFORMATION)?;
     let start = process.started()?;
@@ -418,6 +506,7 @@ fn describe(pid: u32, audible: bool, table: &HashMap<u32, Process>) -> Option<Ap
         id: format!("{pid}:{start}"),
         name,
         browser: BROWSERS.contains(&exe.as_str()),
+        exe,
         audible,
         icon,
     })
@@ -597,6 +686,8 @@ impl Queue {
 
 /// Audio of one program tree as 16 kHz mono f32, in a bounded queue owned by the caller.
 pub(crate) struct AppInput {
+    /// Root process of the captured program, None for the computer's sound.
+    tree: Option<u32>,
     queue: Arc<Mutex<Queue>>,
     stop: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -625,6 +716,10 @@ impl AppInput {
     }
 
     fn start(target: Target, cancelled: Arc<AtomicBool>) -> Result<Self> {
+        let tree = match &target {
+            Target::Tree(pid, _) => Some(*pid),
+            Target::AllBut(_) => None,
+        };
         let queue = Arc::new(Mutex::new(Queue::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let (ready, started) = mpsc::sync_channel(1);
@@ -634,6 +729,7 @@ impl AppInput {
             thread::spawn(move || capture(target, &queue, &halted, ready))
         };
         let mut input = Self {
+            tree,
             queue,
             stop,
             thread: Some(thread),
@@ -664,6 +760,10 @@ impl AppInput {
             Some(code) => Err(code),
             None => Ok(()),
         }
+    }
+
+    pub(crate) fn muted(&self) -> bool {
+        muted(self.tree)
     }
 
     pub(crate) fn read(&self) -> Result<Vec<f32>> {
@@ -814,8 +914,11 @@ fn open_stream(target: &Target, halted: &dyn Fn() -> bool) -> windows::core::Res
             | AUDCLNT_STREAMFLAGS_EVENTCALLBACK
             | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
             | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        // The capture is an audio session of Aerra Voice, and its mixer volume scales what is heard.
+        // A new session never starts with a volume that Windows remembered for the app.
+        let session = GUID::from_u128(uuid::Uuid::new_v4().as_u128());
         if let Err(error) = unsafe {
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, None)
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, 2_000_000, 0, &format, Some(&session))
         } {
             last = error;
             continue;
@@ -924,6 +1027,7 @@ fn capture(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use windows::Win32::Media::Audio::IAudioRenderClient;
 
     #[test]
     fn app_ids_name_one_process_start() {
@@ -1122,6 +1226,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_window_in_front_names_its_program_or_the_computer() {
+        let process = |parent: u32, exe: &str| Process { parent, exe: exe.into() };
+        let table = HashMap::from([
+            (1, process(0, "explorer.exe")),
+            (2, process(0, "applicationframehost.exe")),
+            (10, process(1, "aerra-voice.exe")),
+            (11, process(10, "msedgewebview2.exe")),
+            (15, process(1, "aerra-voice.exe")),
+            (20, process(1, "chrome.exe")),
+            (21, process(20, "chrome.exe")),
+            (30, process(1, "vlc.exe")),
+        ]);
+        let started = |pid: u32| Some(u64::from(pid));
+        let front = |pid| front_root(pid, 10, &table, &started);
+        // Every browser window belongs to one root: all its tabs are heard.
+        assert_eq!((front(20), front(21), front(30)), (Some(20), Some(20), Some(30)));
+        // Desktop, taskbar, an empty store frame, Aerra Voice with its pages and another copy of it.
+        for pid in [1, 2, 10, 11, 15, 999] { assert_eq!(front(pid), None, "{pid}"); }
+        assert!(matches!(in_front(None), Front::Computer));
+    }
+
+    #[test]
+    fn a_program_counts_as_muted_only_when_all_it_plays_is_muted() {
+        let process = |parent: u32, exe: &str| Process { parent, exe: exe.into() };
+        let table = HashMap::from([
+            (10, process(1, "aerra-voice.exe")),
+            (20, process(1, "chrome.exe")),
+            (21, process(20, "chrome.exe")),
+            (30, process(1, "vlc.exe")),
+        ]);
+        let started = |pid: u32| Some(u64::from(pid));
+        let muted = |playing: &[(u32, bool)], tree| all_muted(playing, tree, 10, &table, &started);
+        assert!(muted(&[(21, true), (30, false)], Some(20)));
+        assert!(!muted(&[(20, false), (21, true)], Some(20)));
+        // It plays nothing: captions simply wait.
+        assert!(!muted(&[(30, true)], Some(20)));
+        assert!(!muted(&[(21, true), (30, false)], None));
+        assert!(muted(&[(21, true), (30, true), (10, false)], None));
+    }
+
+    #[test]
     #[ignore = "plays a speech clip through ffplay two seconds after capture starts"]
     fn capture_started_before_a_program_plays_receives_its_later_audio() {
         use std::os::windows::process::CommandExt;
@@ -1152,6 +1297,150 @@ pub(crate) mod tests {
             loud(&after) > 0.01,
             "no audio after the program started playing"
         );
+    }
+
+    /// The default output, then all of them, with the system volume. Only read: it belongs to the user.
+    fn endpoints() -> Vec<(windows::Win32::Media::Audio::IMMDevice, f32, bool)> {
+        use windows::Win32::Media::Audio::{eMultimedia, Endpoints::IAudioEndpointVolume};
+        unsafe {
+            let devices: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL).unwrap();
+            let all = devices.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE).unwrap();
+            let mut list = vec![devices.GetDefaultAudioEndpoint(eRender, eMultimedia).unwrap()];
+            list.extend((0..all.GetCount().unwrap()).map(|i| all.Item(i).unwrap()));
+            list.into_iter().map(|device| {
+                let volume: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None).unwrap();
+                (device, volume.GetMasterVolumeLevel().unwrap(), volume.GetMute().unwrap().as_bool())
+            }).collect()
+        }
+    }
+
+    /// The player of the test below, in its own process. Lines on stdin set the session volume.
+    #[test]
+    #[ignore = "started by loopback_level_follows_the_session_volume"]
+    fn tone_player() {
+        let Ok(device) = std::env::var("AERRA_TONE_DEVICE") else { return };
+        let _apartment = Apartment::enter();
+        let device = endpoints().remove(device.parse().unwrap()).0;
+        let (tx, commands) = mpsc::channel();
+        thread::spawn(move || std::io::stdin().lines().map_while(std::result::Result::ok).for_each(|line| tx.send(line).unwrap()));
+        unsafe {
+            let client: IAudioClient = device.Activate(CLSCTX_ALL, None).unwrap();
+            let format = WAVEFORMATEX { wFormatTag: WAVE_FORMAT_IEEE_FLOAT, nChannels: 2, nSamplesPerSec: 48_000,
+                nAvgBytesPerSec: 384_000, nBlockAlign: 8, wBitsPerSample: 32, cbSize: 0 };
+            // A session of its own: Windows remembers the volume of the default one for each program.
+            let session = GUID::from_u128(std::process::id() as u128 + (1 << 100));
+            client.Initialize(AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM
+                | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY | windows::Win32::Media::Audio::AUDCLNT_STREAMFLAGS_NOPERSIST,
+                2_000_000, 0, &format, Some(&session)).unwrap();
+            let volume: ISimpleAudioVolume = client.GetService().unwrap();
+            volume.SetMasterVolume(0.01, ptr::null()).unwrap();
+            let render: IAudioRenderClient = client.GetService().unwrap();
+            let size = client.GetBufferSize().unwrap();
+            let (mut at, mut playing) = (0u32, false);
+            loop {
+                match commands.try_recv() {
+                    Ok(line) if line == "mute" => volume.SetMute(true, ptr::null()).unwrap(),
+                    Ok(line) => {
+                        volume.SetMute(false, ptr::null()).unwrap();
+                        // Never louder than 5%, whatever is asked.
+                        volume.SetMasterVolume(line.parse::<f32>().unwrap().min(0.05), ptr::null()).unwrap();
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => break,
+                    Err(mpsc::TryRecvError::Empty) => {}
+                }
+                let free = size - client.GetCurrentPadding().unwrap();
+                if free > 0 {
+                    let out = std::slice::from_raw_parts_mut(render.GetBuffer(free).unwrap() as *mut f32, free as usize * 2);
+                    for frame in out.as_chunks_mut::<2>().0 {
+                        *frame = [0.1 * (at as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin(); 2];
+                        at = (at + 1) % 48_000;
+                    }
+                    render.ReleaseBuffer(free, 0).unwrap();
+                }
+                if !playing {
+                    client.Start().unwrap();
+                    playing = true;
+                }
+                thread::sleep(Duration::from_millis(30));
+            }
+            let _ = client.Stop();
+        }
+    }
+
+    #[test]
+    #[ignore = "plays a tone at 1-2% session volume (-57 dBFS at most) and captures only that player"]
+    fn loopback_level_follows_the_session_volume() {
+        use std::{io::Write, os::windows::process::CommandExt, process::{Command, Stdio}};
+        let _apartment = Apartment::enter();
+        let db = |x: f32| 20.0 * x.max(1e-9).log10();
+        // The default output, and a muted one if there is any: the capture must not depend on that.
+        let all = endpoints();
+        let muted_output = all.iter().position(|(_, _, silenced)| *silenced).filter(|&i| i > 0);
+        for index in [Some(0), muted_output].into_iter().flatten() {
+            let (system, silenced) = (all[index].1, all[index].2);
+            let mut player = Command::new(std::env::current_exe().unwrap())
+                .args(["tone_player", "--ignored"])
+                .env("AERRA_TONE_DEVICE", index.to_string())
+                .stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null())
+                .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+                .spawn().unwrap();
+            let mut controls = player.stdin.take().unwrap();
+            let id = format!("{}:{}", player.id(), started(player.id()).unwrap());
+            let input = AppInput::open(&id, Arc::default()).unwrap();
+            thread::sleep(Duration::from_millis(700));
+            let mut level = |command: &str| {
+                writeln!(controls, "{command}").unwrap();
+                record(&input, 400);
+                let audio = record(&input, 600);
+                (audio.iter().map(|x| x * x).sum::<f32>() / audio.len().max(1) as f32).sqrt()
+            };
+            let (one, two) = (level("0.01"), level("0.02"));
+            let muted = level("mute");
+            assert!(input.muted(), "the mute of the player was not noticed");
+            let again = level("0.01");
+            assert!(!input.muted());
+            // Does the volume of the program that captures change what it hears?
+            let own: Option<ISimpleAudioVolume> = own_volume();
+            let quieter = own.map(|own| unsafe {
+                let before = own.GetMasterVolume().unwrap();
+                own.SetMasterVolume(0.1, ptr::null()).unwrap();
+                let heard = level("0.01");
+                // A new capture must not inherit it.
+                own.SetMute(true, ptr::null()).unwrap();
+                let fresh = AppInput::open(&id, Arc::default()).unwrap();
+                record(&fresh, 300);
+                let next = record(&fresh, 600).iter().fold(0.0f32, |p, x| p.max(x.abs()));
+                own.SetMute(false, ptr::null()).unwrap();
+                own.SetMasterVolume(before, ptr::null()).unwrap();
+                eprintln!("a capture opened while the first one is muted: peak {:.1} dBFS", db(next));
+                assert!((db(next) + 60.0).abs() < 1.5, "a new capture inherited the mixer volume of the app");
+                heard
+            });
+            drop(controls);
+            let _ = player.wait();
+            eprintln!("output {index}: system volume {system:.1} dB, muted {silenced} | session 1% {:.1}, 2% {:.1}, muted {:.1}, 1% again {:.1}, capturing program at 10% {:?} dBFS",
+                db(one), db(two), db(muted), db(again), quieter.map(db));
+            // The player sends -23 dBFS RMS.
+            assert!((db(two) - db(one) - 6.0).abs() < 1.0);
+            assert!(muted < 1e-7);
+        }
+    }
+
+    /// Volume of this process in the Windows mixer, when it has a session.
+    fn own_volume() -> Option<ISimpleAudioVolume> {
+        unsafe {
+            for (device, ..) in endpoints() {
+                let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None).unwrap();
+                let sessions = manager.GetSessionEnumerator().unwrap();
+                for i in 0..sessions.GetCount().unwrap() {
+                    let session = sessions.GetSession(i).unwrap();
+                    if session.cast::<IAudioSessionControl2>().unwrap().GetProcessId().ok() == Some(std::process::id()) {
+                        return session.cast().ok();
+                    }
+                }
+            }
+        }
+        None
     }
 
     #[test]

@@ -23,6 +23,8 @@ pub enum Action {
     NextLanguage,
     /// Opens the quick-translate window.
     QuickTranslate,
+    /// Captions for the program in front, or stop them.
+    Captions,
     Prompt(usize),
 }
 
@@ -34,6 +36,7 @@ enum Extra {
     Show,
     Next,
     Quick,
+    Captions,
     Prompt(usize),
 }
 
@@ -508,6 +511,7 @@ mod platform_hook {
                 (Extra::Show, &t.show_keys),
                 (Extra::Next, &t.next_keys),
                 (Extra::Quick, &t.quick_keys),
+                (Extra::Captions, &t.caption_keys),
             ] {
                 if let Some(keys) = keys {
                     // Toggle mode fires once per full press and never on release.
@@ -768,6 +772,7 @@ mod platform_hook {
                         (Extra::Show, Some(Action::Toggle)) => Some(Action::ShowTranslation),
                         (Extra::Next, Some(Action::Toggle)) => Some(Action::NextLanguage),
                         (Extra::Quick, Some(Action::Toggle)) => Some(Action::QuickTranslate),
+                        (Extra::Captions, Some(Action::Toggle)) => Some(Action::Captions),
                         _ => None,
                     };
                     if let Some(action) = action {
@@ -841,6 +846,31 @@ mod platform_hook {
             }
             assert!(events.try_iter().next().is_none());
         }
+    }
+
+    #[test]
+    fn caption_key_fires_once_per_press_and_only_for_its_own_chord() {
+        let (mut hook, events) = translate_hook();
+        let mut t = legacy_translate();
+        t.caption_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "1".into()]);
+        hook.set_translate(&t);
+        let (ctrl, shift, one) = (0xa2, 0xa0, 0x31);
+        for _ in 0..2 {
+            for key in [ctrl, shift] { assert!(!hook.event(key, true).suppress); }
+            // Auto-repeat is swallowed and starts nothing.
+            for _ in 0..3 { assert!(hook.event(one, true).suppress); }
+            for key in [one, shift, ctrl] { hook.event(key, false); }
+            assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Captions]);
+        }
+        // Ctrl+1 switches a browser tab.
+        hook.event(ctrl, true);
+        assert!(!hook.event(one, true).suppress);
+        hook.event(one, false);
+        t.caption_keys = None;
+        hook.set_translate(&t);
+        hook.event(shift, true);
+        assert!(!hook.event(one, true).suppress);
+        assert!(events.try_iter().next().is_none());
     }
 
     #[test]
@@ -1396,6 +1426,7 @@ mod platform_hook {
                                     plain && event.vkCode == 0x20 && !state.keys.down.iter().any(modifier),
                                     // Cyrillic letters also occupy US punctuation keys.
                                     plain && matches!(event.vkCode, 0x41..=0x5a | 0xba | 0xbc | 0xbe | 0xc0 | 0xdb | 0xdd | 0xde),
+                                    plain && event.vkCode == 0x08,
                                 );
                             }
                             decision

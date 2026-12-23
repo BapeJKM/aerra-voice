@@ -10,10 +10,10 @@ const fold = (s) => s.toLowerCase();
 const same = (a, b) => a.term === b.term && a.target === b.target && (a.source ?? null) === (b.source ?? null);
 
 /**
- * @param {{ save: (glossary: object[]) => Promise<boolean>, current: () => object[], onClose: () => void }} cfg
+ * @param {{ save: (glossary: object[]) => Promise<boolean>, current: () => object[], enabled: () => boolean }} cfg
  * save stores the whole list and resolves true when the app accepted it; current is the saved list now.
  */
-export function glossaryPanel({ save, current, enabled, onClose }) {
+export function glossaryPanel({ save, current, enabled }) {
   let pair = null;      // { source: string|null, target }
   let editing = null;   // entry loaded into the form
   let deleting = null;  // entry awaiting confirmation
@@ -21,18 +21,17 @@ export function glossaryPanel({ save, current, enabled, onClose }) {
   let filled = null;    // the translation match() put in, cleared again if the match goes
   let busy = false;
 
-  const title = h("span.quick-dict-term", { id: "quick-gloss-title" });
-  const closeBtn = iconButton("x", "", () => onClose());
+  const title = h("h2.quick-page-title", { id: "quick-gloss-title" });
   const term = h("input.input", { maxlength: 100, autocomplete: "off", oninput: () => match() });
   const preferred = h("input.input", { maxlength: 100, autocomplete: "off" });
-  const submit = h("button.btn.primary.small", { type: "submit" });
-  const cancel = h("button.btn.small", { type: "button", onclick: () => reset() });
+  const submit = h("button.key.blue", { type: "submit" });
+  const cancel = h("button.key", { type: "button", onclick: () => reset() });
   const msg = h("p.quick-gloss-msg", { role: "status" });
   const list = h("ul.quick-gloss-list");
   const form = h("form.quick-gloss-form", { onsubmit: (e) => { e.preventDefault(); store(); } },
     term, preferred, h("div.quick-gloss-buttons", null, cancel, submit));
   const el = h("section.quick-gloss", { hidden: true, "aria-labelledby": "quick-gloss-title" },
-    h("header.quick-dict-head", null, title, closeBtn), form, msg, list);
+    title, form, msg, list);
 
   const entries = () => directionEntries(current(), pair.source ?? "*", pair.target);
 
@@ -149,8 +148,6 @@ export function glossaryPanel({ save, current, enabled, onClose }) {
   }
 
   function labels() {
-    closeBtn.title = t("dict_close");
-    closeBtn.setAttribute("aria-label", closeBtn.title);
     for (const [field, key] of [[term, "gl_term"], [preferred, "gl_preferred"]]) {
       field.placeholder = t(key);
       field.setAttribute("aria-label", t(key));

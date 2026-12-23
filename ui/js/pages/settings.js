@@ -3,7 +3,10 @@
 import { invoke, listen, bufferedEvents, keyLabel } from "../ipc.js";
 import { t, getLanguage, errorText, modelName, modelNote } from "../i18n.js";
 import { h, icon, iconButton, switchInput, segmented, formatBytes } from "../dom.js";
-import { recommendedModel } from "./setup.js";
+import { look } from "../look.js";
+import { season } from "../winter.js";
+import { recommendedModel, editorModel } from "./setup.js";
+import { strain } from "../model-fit.js";
 import { picker } from "../picker.js";
 import { openGlossary } from "../glossary.js";
 import { TONES, translationTone, routerId, TRANSLATE_MODELS, DEFAULT_TRANSLATE_MODEL, modelPicker, translationPicker, translatorId, builtInVoice } from "../translate-models.js";
@@ -19,6 +22,9 @@ const CATEGORIES = {
 const MODEL_PAGES = {
   engine: "s_engine", editor: "s_cleanup", translation: "s_translate", speech: "s_speech", keys: "s_api_key",
 };
+
+const CATEGORY_ICONS = { engine: "chip", language: "globe", microphone: "mic", cleanup: "edit",
+  text: "keyboard", translate: "swap", behavior: "settings", privacy: "shield", about: "info" };
 
 /** A labelled settings row. */
 function row(title, hint, ...controls) {
@@ -56,18 +62,18 @@ export function settingsPage(app, sub) {
   };
   render();
 
-  const links = (items, selected) => Object.entries(items).map(([id, label]) => h("a", {
-    href: "#settings/" + id, "data-section": id,
+  const links = (items, selected, icons) => Object.entries(items).map(([id, label]) => h("a", {
+    href: "#settings/" + id, "data-section": id, title: t(label),
     ...(id === selected ? { class: "current", "aria-current": "page" } : {}),
-  }, t(label)));
-  const toc = h("nav.toc", { "aria-label": t("nav_settings") }, links(CATEGORIES, category));
-  const section = h("section.section", { id: active },
-    h("h2", null, t(CATEGORIES[category])),
+  }, ...(icons ? [icon(icons[id]), h("span", null, t(label))] : [t(label)])));
+  // The shell shows these in the sidebar while Settings are open.
+  const nav = h("nav.toc", { "aria-label": t("nav_settings") }, links(CATEGORIES, category, CATEGORY_ICONS));
+  const section = h("section.section", { id: active, "aria-label": t(CATEGORIES[category]) },
     models ? h("nav.model-pages", { "aria-label": t("s_models") }, links(MODEL_PAGES, active)) : null,
     box);
   const el = h("div.page.settings-page", null,
-    h("div.page-head", null, h("h1", null, t("nav_settings"))),
-    h("div.settings", null, toc, h("div.sections", null, section)));
+    h("div.page-head", null, h("h1", null, t("nav_settings"), h("span.crumb", null, t(CATEGORIES[category])))),
+    h("div.settings", null, h("div.sections", null, section)));
 
   const off = app.on((kind) => {
     if (kind === "updateChecked") { aboutResult = null; return; }
@@ -105,7 +111,7 @@ export function settingsPage(app, sub) {
         break;
     }
   });
-  return { el, dispose() {
+  return { el, nav, dispose() {
     off();
     for (const dispose of cleanups.splice(0)) dispose();
   } };
@@ -244,7 +250,7 @@ async function loadModels(app, list, cleanups, editing=false, translating=false)
 
   const render = (m) => {
     const active = (translating ? app.settings.translate.local_model : editing ? app.settings.ai_cleanup.local_model : app.settings.local_model) === m.id;
-    const name = modelName(m.id);
+    const name = modelName(m.id), hard = strain(m, app.status.hardware);
     const side = h("div.model-side");
     if (m.downloading) {
       side.append(h("div.progress", { role: "progressbar", "aria-label": name }, h("i", { style: "transform: scaleX(0)" })),
@@ -283,7 +289,7 @@ async function loadModels(app, list, cleanups, editing=false, translating=false)
     return h("li.model", { "data-id": m.id },
       h("div", null,
         h("div.model-name", null, name, m.recommended ? h("span.tag", null, t("recommended")) : null),
-        h("div.model-note", null, [modelNote(m.id), formatBytes(m.size_bytes, lang).replace(" ", "\u00a0")].filter(Boolean).join(" · "))),
+        h("div.model-note", null, [modelNote(m.id), formatBytes(m.size_bytes, lang).replace(" ", "\u00a0"), hard && t("fit_" + hard)].filter(Boolean).join(" · "))),
       side);
   };
   const swap = (m) => {
@@ -801,11 +807,16 @@ async function editPrompt(app, button) {
 function renderEditor(app, box, cleanups) {
   const cfg = app.settings;
   const ai = cfg.ai_cleanup;
+  const models = ai.local_model ? null : invoke("list_models", {editing:true, preview:true}).catch(() => []);
   const rows = [
     row(t("editor_source"), null, segmented(
       [{value:"local",label:t("engine_local")},{value:"openrouter",label:"OpenRouter"}],
       ai.local_model ? "local" : "openrouter",
-      (v) => app.update({ai_cleanup:{local_model:v==="local"?(ai.local_model ?? app.status.hardware.editor):null}}),
+      async (v) => {
+        // Both choices wait for the list, so a quick second click cannot overtake the first.
+        const list = await models ?? [];
+        return app.update({ai_cleanup:{local_model:v==="local" ? editorModel(ai.local_model, list, app.status.hardware) : null}});
+      },
       t("editor_source"))),
   ];
   if (ai.local_model) {
@@ -918,7 +929,11 @@ function renderBehavior(app, box) {
     onchange: (e) => app.update({ duck_audio: { level: Number(e.target.value) / 100 } }),
   });
 
+  // One switch silences the whole interface. The recording cue is the backend's and has its own.
+  const quiet = switchInput(look.get("sounds"), (v) => look.set("sounds", v), t("app_sounds"));
+  const winter = season();
   box.replaceChildren(
+    row(t("app_sounds"), t("app_sounds_hint"), quiet),
     row(t("sounds"), null, switchInput(cfg.sounds, (v) => app.update({ sounds: v }), t("sounds"))),
     // Switch first, so the slider and its value line up with the sliders in Microphone.
     row(t("duck"), null,
@@ -931,6 +946,7 @@ function renderBehavior(app, box) {
     row(t("theme"), null,
       segmented(["system", "light", "dark"].map((v) => ({ value: v, label: t("theme_" + v) })), cfg.theme,
         (theme) => app.update({ theme }), t("theme"))),
+    ...(winter ? [row(t("winter_look"), null, switchInput(look.get("winter"), (v) => look.set("winter", v), t("winter_look")))] : []),
   );
 }
 
@@ -940,6 +956,7 @@ function renderBehavior(app, box) {
 let aboutResult = null;
 
 function renderAbout(app, box) {
+  const email = "contact.aerra.ai@gmail.com";
   const status = h("p.status-line", { role: "status" });
   // A version found by the background check shows at once; the button checks again.
   if (!app.newVersion && aboutResult?.bad) {
@@ -962,12 +979,25 @@ function renderAbout(app, box) {
     } catch (e) {
       // A build without update signing is not an error the user can fix: say it plainly.
       if (app.newVersion) app.toastError(e);
-      aboutResult = { text: errorText(e), bad: e?.code !== "update_unavailable" };
+      aboutResult = { text: errorText(e), bad: !["update_unavailable", "update_store"].includes(e?.code) };
     }
     app.emit("update");
   } }, t("check_update"));
 
   box.replaceChildren(h("div.row", null,
     h("div.row-label", null, h("div.row-title", null, "Aerra Voice"), h("div.row-hint", null, t("version", { v: app.status.version }))),
-    h("div.row-control", null, status, btn)));
+    h("div.row-control", null, status, btn)),
+  linkRow("report_ai", "report_ai_open", "report_ai", { email }),
+  linkRow("privacy_policy", "privacy_policy_open", "privacy"));
+
+  function linkRow(title, action, link, vars) {
+    return row(t(title), t(title + "_note", vars), h("button.btn.small", { type: "button", onclick: async () => {
+      try {
+        // Many computers have no mail program, and Windows reports no error then.
+        if (vars) await invoke("copy_text", { text: vars.email });
+        await invoke("open_link", { link });
+        if (vars) app.toast(t("report_ai_copied", vars), "success");
+      } catch (e) { app.toastError(e); }
+    } }, t(action)));
+  }
 }

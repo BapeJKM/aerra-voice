@@ -2,11 +2,13 @@
 use super::core::{Core, State};
 use crate::inject;
 mod cyrillic;
+mod lexicon;
 mod native_edit;
 mod profiles;
 pub(super) mod quick;
 use profiles::profile;
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -35,8 +37,7 @@ static SIGNAL: OnceLock<mpsc::SyncSender<()>> = OnceLock::new();
 // One overwriteable slot. The worker never holds the lock during Windows or
 // dictionary calls. Only lengths and identities are retained, never input text.
 static LATEST: Mutex<Option<Check>> = Mutex::new(None);
-// The Russian or Ukrainian keyboard the user last typed on. The fixer never
-// switches between those two, so every Cyrillic layout seen here is the user's.
+// The Russian or Ukrainian keyboard last typed on.
 static HOME: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) fn remember_keyboard(layout: HKL) {
@@ -52,18 +53,32 @@ struct Check {
     focus: usize,
     typed: usize,
     space: bool,
+    erase: bool,
     armed: bool,
     at: Instant,
 }
 
+/// A pause this long ends a run. People stop in the middle of a word to think or to erase a letter.
+const RUN_PAUSE: Duration = Duration::from_secs(10);
+
 impl Check {
+    /// `typed` is how many characters before the caret were typed in this run. Backspace takes the
+    /// last one away and keeps the rest.
     fn advance(self, previous: Option<Self>) -> Option<Self> {
         let prior = previous.filter(|p| {
             p.id.wrapping_add(1) == self.id
                 && p.win == self.win
                 && p.focus == self.focus
-                && self.at.duration_since(p.at) < Duration::from_secs(2)
+                && self.at.duration_since(p.at) < RUN_PAUSE
         });
+        if self.erase {
+            let typed = prior.map_or(0, |p| p.typed.saturating_sub(1));
+            return Some(Self {
+                typed,
+                armed: false,
+                ..self
+            });
+        }
         if self.space && prior.is_none_or(|p| p.space) {
             return None;
         }
@@ -84,14 +99,14 @@ pub fn configure(enabled: bool) {
     SERIAL.fetch_add(1, Ordering::AcqRel);
 }
 
-// A space or a pause after three keys arms a check. Shortcuts and navigation break the run
+// A space or a pause after three keys arms a check. Backspace shortens the run. Shortcuts and navigation break it
 // by advancing the serial without scheduling a new check.
-pub fn input(space: bool, letter: bool) {
+pub fn input(space: bool, letter: bool, erase: bool) {
     if !ON.load(Ordering::Acquire) {
         return;
     }
     let id = SERIAL.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
-    if !space && !letter {
+    if !space && !letter && !erase {
         return;
     }
     let Some(tx) = SIGNAL.get() else { return };
@@ -110,6 +125,7 @@ pub fn input(space: bool, letter: bool) {
         win,
         focus: info.hwndFocus as usize,
         space,
+        erase,
         typed: 0,
         armed: false,
         at: Instant::now(),
@@ -167,6 +183,13 @@ fn current(core: &Core, id: usize, win: usize) -> bool {
         && !core.paused()
         && core.state() == State::Idle
         && inject::wait_for_modifiers_released(Duration::from_millis(1))
+}
+
+/// The program that owns a window, for the log. No title and no text.
+pub(super) fn window_program(window: usize) -> Option<String> {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(window as _, &mut pid) };
+    executable(pid)
 }
 
 pub(super) fn executable(pid: u32) -> Option<String> {
@@ -274,12 +297,167 @@ fn recent_text(context: &str, typed: usize) -> Option<&str> {
     }
 }
 
-fn frequency_bonus(ppm: u32) -> f32 {
-    2.5 * (ppm as f32).ln_1p()
+/// One reading of the typed keys: what the word list of its language says about
+/// it. The costly answers are computed on first use only.
+struct Reading<'a> {
+    lexicon: Option<&'static lexicon::Lexicon>,
+    profile: profiles::Profile,
+    text: &'a str,
+    word: OnceCell<Option<f32>>,
+    near: OnceCell<Option<f32>>,
 }
 
-fn strong_word(ppm: u32, original_score: f32) -> bool {
-    ppm >= 50 || (ppm > 0 && original_score < 18.0)
+impl<'a> Reading<'a> {
+    fn new(
+        lexicon: Option<&'static lexicon::Lexicon>,
+        profile: profiles::Profile,
+        text: &'a str,
+    ) -> Self {
+        Self {
+            lexicon,
+            profile,
+            text,
+            word: OnceCell::new(),
+            near: OnceCell::new(),
+        }
+    }
+    /// Zipf frequency (log10 per billion words) when it is a known word.
+    fn word(&self) -> Option<f32> {
+        *self.word.get_or_init(|| self.lexicon?.zipf(self.text))
+    }
+    /// The most frequent known word one typo away.
+    fn near(&self) -> Option<f32> {
+        *self.near.get_or_init(|| self.lexicon?.near(self.text))
+    }
+    /// Whether a longer known word starts with it.
+    fn extends(&self) -> bool {
+        self.lexicon.is_some_and(|l| l.extends(self.text))
+    }
+    /// Whether a known word starts with all but the last `cut` letters.
+    fn stem(&self, cut: usize) -> bool {
+        let keep = self.text.chars().count().saturating_sub(cut);
+        let end = self
+            .text
+            .char_indices()
+            .nth(keep)
+            .map_or(self.text.len(), |(i, _)| i);
+        let stem = &self.text[..end];
+        self.lexicon
+            .is_some_and(|l| l.zipf(stem).is_some() || l.extends(stem))
+    }
+    fn score(&self) -> f32 {
+        self.profile.score(self.text)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Situation {
+    len: usize,
+    /// A Space ended the word. Otherwise he paused and may still be typing it.
+    space: bool,
+    /// Judged as part of a longer edit, where another word carries the evidence.
+    follows: bool,
+    /// Nothing before the word on the line, or a word of the target language.
+    opening: bool,
+}
+
+// The decision rule, see docs/layout-fixer.md. Zipf values: 7 is "the", 3 a word
+// seen once in a million, 1 the rarest kept.
+/// A word that is common at the start of a message, or next to an edit, beats a
+/// rare typed word (one outside the 50,000 most common).
+const OPENING_WORD: f32 = 5.7;
+const RARE: f32 = 2.5;
+/// How much more common the edit must be than the word the keys may be a typo of.
+const TYPO_GAP: f32 = 1.0;
+/// The least frequency of an edit, by length: short strings are words by chance.
+const FLOOR: f32 = 1.5;
+const FLOOR_THREE: f32 = 3.5;
+const FLOOR_PAUSE: f32 = 2.5;
+/// A long reading one typo away from a word this common counts, a little less.
+const NEAR_WORD: f32 = 3.0;
+const NEAR_COST: f32 = 1.5;
+/// A short Russian/Ukrainian edit needs this frequency (8 per million) or foreign-looking keys.
+const PAIR_SHORT: f32 = 3.9;
+
+#[derive(Clone, Copy, Debug)]
+struct Verdict {
+    /// Higher is more certain: the Zipf frequency of the edit, less for weaker evidence.
+    rank: f32,
+    /// The typed keys are a known word of their own language, already weighed against
+    /// the edit. The Windows spelling veto does not apply to this word.
+    weighed: bool,
+    /// The edit is a known word, not a typo or a form of one.
+    exact: bool,
+}
+
+/// Whether `typed` should become `meant`: Some(verdict) or None.
+///
+/// An edit needs positive evidence: `meant` must be a known word, or, for a long
+/// word ended by Space, a typo of a common word or a form of a known stem. The
+/// typed keys must be implausible in their own language: not a known word, and not
+/// a typo of a word nearly as common as the edit. A pause asks for more: the keys
+/// must not be the start of a longer typed-language word, and `meant` must be a
+/// known word. Character statistics only veto.
+fn fixable(s: Situation, typed: &Reading, meant: &Reading) -> Option<Verdict> {
+    let gain = meant.score() - typed.score();
+    let short = match s.len {
+        1 => 5.0,
+        2 => 4.5,
+        3 => FLOOR_THREE,
+        _ => FLOOR,
+    };
+    if let Some(own) = typed.word() {
+        // Weighed by frequency alone: character statistics say little about short words.
+        // Inside a longer edit a short typed word only has to be clearly rarer.
+        let common = meant.word().filter(|&z| {
+            (s.follows && s.len <= 3 && z >= short && z >= own + TYPO_GAP)
+                || (own < RARE
+                    && s.len <= 5
+                    && ((s.follows && z >= 4.5) || (s.opening && s.len >= 3 && z >= OPENING_WORD)))
+        });
+        return common.map(|rank| Verdict {
+            rank,
+            weighed: true,
+            exact: true,
+        });
+    }
+    let long = s.space && s.len >= 6 && gain >= s.len as f32;
+    let zipf = match meant.word() {
+        Some(z) => z,
+        None if long && meant.near().is_some_and(|z| z >= NEAR_WORD) => meant.near()? - NEAR_COST,
+        // A rare form: a known word starts with all but its last two letters.
+        None if long && s.len >= 8 && typed.near().is_none() && meant.stem(2) => {
+            return Some(Verdict {
+                rank: 1.0,
+                weighed: false,
+                exact: false,
+            });
+        }
+        None => return None,
+    };
+    let floor = match s.len {
+        1 | 2 if s.follows => short,
+        2 if s.opening && gain >= 0.0 => OPENING_WORD,
+        1 | 2 => return None,
+        _ => short,
+    };
+    if zipf < floor || gain < 0.0 {
+        return None;
+    }
+    if s.len >= 4 && typed.near().is_some_and(|z| zipf - z < TYPO_GAP) {
+        return None;
+    }
+    if !s.space {
+        let three = s.len > 3 || (s.opening && zipf >= OPENING_WORD);
+        if s.len < 3 || !three || zipf < FLOOR_PAUSE || meant.word().is_none() || typed.extends() {
+            return None;
+        }
+    }
+    Some(Verdict {
+        rank: zipf,
+        weighed: false,
+        exact: meant.word().is_some(),
+    })
 }
 
 fn neutral_or_target_context(context: &str, word: &str, from: HKL, to: HKL) -> bool {
@@ -291,9 +469,18 @@ fn neutral_or_target_context(context: &str, word: &str, from: HKL, to: HKL) -> b
         return true;
     };
     let previous = previous.trim_matches(|c: char| !c.is_alphabetic());
-    !previous.is_empty()
-        && convert(previous, from, from).is_none()
-        && convert(previous, to, to).is_some()
+    if previous.is_empty() {
+        return false;
+    }
+    if convert(previous, from, from).is_none() && convert(previous, to, to).is_some() {
+        return true;
+    }
+    // A word typed on the wrong keyboard as well, as "фку" in "рщц фку нщг".
+    let lexicon = |layout| lexicon::lexicon(profile(layout)?.lang);
+    lexicon(from).is_some_and(|l| l.zipf(previous).is_none())
+        && convert(previous, from, to)
+            .zip(lexicon(to))
+            .is_some_and(|(meant, l)| l.zipf(&meant).is_some_and(|z| z >= FLOOR_THREE))
 }
 
 // Evidence from the last few words on this line. Never expand an edit
@@ -330,6 +517,42 @@ fn context_bias(
         votes += delta;
     }
     votes.clamp(-1.5, 1.5)
+}
+
+/// Russian or Ukrainian, and how much that counts in Zipf units: the words before
+/// the edit count most, then the Cyrillic keyboard last typed on.
+fn cyrillic_preference(context: &str, word: &str) -> Option<(&'static str, f32)> {
+    let before = context.trim_end_matches(' ').strip_suffix(word)?;
+    let (ru, uk) = (profiles::lookup("ru")?, profiles::lookup("uk")?);
+    let lean = cyrillic::lean(before, ru, uk);
+    if lean != 0.0 {
+        return Some((if lean > 0.0 { "uk" } else { "ru" }, 3.0));
+    }
+    match HOME.load(Ordering::Acquire) {
+        0 => None,
+        home => Some(profile(home as HKL)?.lang)
+            .filter(|l| cyrillic::cyrillic(l))
+            .map(|l| (l, 1.0)),
+    }
+}
+
+/// What the words before the first changed word of an edit say about the
+/// language, see `cyrillic::lean`. `edit` is about to replace the end of `context`.
+fn lean_before(
+    context: &str,
+    edit: &str,
+    source: profiles::Profile,
+    target: profiles::Profile,
+) -> f32 {
+    let kept = context.chars().count().saturating_sub(edit.chars().count());
+    let old = context.chars().skip(kept);
+    let same = old.zip(edit.chars()).take_while(|(a, b)| a == b).count();
+    let before: String = context.chars().take(kept + same).collect();
+    cyrillic::lean(
+        before.trim_end_matches(|c: char| !c.is_whitespace()),
+        source,
+        target,
+    )
 }
 
 struct Correction {
@@ -377,7 +600,9 @@ impl Services {
             .checkers
             .entry(locale)
             .or_insert_with_key(|locale| unsafe {
-                factory.CreateSpellChecker(&HSTRING::from(locale.as_str())).ok()
+                factory
+                    .CreateSpellChecker(&HSTRING::from(locale.as_str()))
+                    .ok()
             })
             .as_ref()?;
         unsafe {
@@ -389,7 +614,7 @@ impl Services {
     // Whether a word belongs to the language of an installed layout.
     fn known(&mut self, layout: HKL, lang: profiles::Profile, word: &str) -> Option<bool> {
         let spelled = self.spelled(layout, word);
-        cyrillic::verdict(spelled, lang.observation(word), word.chars().count())
+        cyrillic::verdict(spelled, lang.attested(word), word.chars().count())
     }
 
     fn candidate(&mut self, context: &str, from: HKL, space: bool) -> Option<Correction> {
@@ -421,191 +646,131 @@ impl Services {
                 options.push((to, other));
             }
         }
-        // Score right to left so a valid prefix can stay untouched. Require
-        // evidence against both the current layout and the next best one.
+        // Right to left. Every word of an edit needs evidence of its own, see `fixable`.
+        // The edit grows left only while the words before it are wrong the same way.
         let mut best = None;
-        let mut override_spelling = false;
-        let mut source_score = 0.0;
-        let mut letters = 0;
-        let mut scores = vec![0.0f32; options.len()];
+        let mut exempt = Vec::new();
+        let typed_lexicon = lexicon::lexicon(source.lang);
+        let mut alive = vec![true; options.len()];
+        let mut ranks = vec![0.0f32; options.len()];
+        let mut weighed = vec![Vec::new(); options.len()];
+        let mut weak = vec![false; options.len()];
+        let mut proven = vec![false; options.len()];
         let mut texts = vec![String::new(); options.len()];
+        // Russian and Ukrainian readings of the same keys can both be words. Then the
+        // words before them decide, else the Cyrillic keyboard last typed on.
+        let preferred = cyrillic_preference(context, words[0]);
         for (i, &word) in words.iter().enumerate() {
-            let len = word.chars().count();
-            let source_word = source.observation(word);
-            let frequency = source_word.unwrap_or_default();
-            let original = source.score(word) + frequency_bonus(frequency);
             // A final stop or comma is commonly just punctuation.
             let stem = word.trim_end_matches(['.', ',', ';']);
             if stem != word && source.score(stem) >= 8.0 * stem.chars().count() as f32 {
                 break;
             }
-            source_score += original;
-            letters += len;
-            let mut weak_prefix = false;
+            // The word lists judge the keys without the punctuation: "flufy," is a typo too.
+            let typed = Reading::new(typed_lexicon, source, stem);
             let mut first = None;
-            let mut runner_up = f32::NEG_INFINITY;
-            let mut high = f32::NEG_INFINITY;
             for (j, &(layout, target)) in options.iter().enumerate() {
-                if !scores[j].is_finite() {
+                if !alive[j] {
                     continue;
                 }
-                let Some(mapped) = convert(word, from, layout) else {
-                    scores[j] = f32::NEG_INFINITY;
-                    continue;
-                };
-                let target_word = target.observation(&mapped);
-                let target_frequency = target_word.unwrap_or_default();
-                let shared = matches!((source.lang, target.lang), ("ru", "uk") | ("uk", "ru"));
-                // A pause inside an unfinished Cyrillic word is not a boundary.
-                if shared && !space && mapped != word {
-                    scores[j] = f32::NEG_INFINITY;
-                    continue;
-                }
-                // Three letters provide little evidence from character patterns.
-                // Favor a whole token, but retain the normal threshold when
-                // a rare reading competes with a plausible abbreviation.
-                let lexical_evidence: f32 = if space
-                    && len == 3
-                    && frequency == 0
-                    && strong_word(target_frequency, original)
-                {
-                    14.0
-                } else {
-                    0.0
-                };
-                // In closely related layouts one distinctive key may be all
-                // that changes. A real word is stronger evidence than the
-                // character score of the other, unattested reading.
-                let short = space && (2..=5).contains(&len) && mapped != word;
-                let evidence = if short
-                    && source.has_observations()
-                    && source_word.is_none()
-                    && target_word.is_some()
-                {
-                    if shared && (target_frequency >= 8 || original < 8.0 * len as f32 || len == 3)
-                    {
-                        22.0
-                    } else if !shared && len >= 3 && target_frequency > 0 {
-                        10.0
-                    } else {
-                        0.0
+                let mapped = convert(word, from, layout).filter(|m| m != word);
+                let (verdict, strong) = match mapped.as_deref() {
+                    None => (None, false),
+                    // One word with the keys Russian and Ukrainian disagree on, see `cyrillic`.
+                    Some(mapped) if cyrillic::pair(source.lang, target.lang) => {
+                        let readers = [(source.lang, from, source), (target.lang, layout, target)];
+                        let lean = lean_before(context, &format!("{mapped} "), source, target);
+                        let allowed = i == 0
+                            && space
+                            && cyrillic::swap_allowed(
+                                word,
+                                mapped,
+                                target.lang,
+                                lean,
+                                |lang, word| {
+                                    let &(_, layout, profile) =
+                                        readers.iter().find(|r| r.0 == lang)?;
+                                    self.known(layout, profile, word)
+                                },
+                            );
+                        let rank = lexicon::lexicon(target.lang)
+                            .and_then(|l| l.zipf(mapped))
+                            .unwrap_or(1.0);
+                        // The Ukrainian sample is small: a short word it lacks may still be a
+                        // word. Then only a common edit or keys that look foreign will do.
+                        let len = word.chars().count();
+                        let plausible =
+                            len <= 5 && rank < PAIR_SHORT && source.score(word) >= 8.0 * len as f32;
+                        // Character statistics veto here too, as in `fixable`.
+                        let looks = target.score(mapped) >= source.score(word);
+                        let verdict = (allowed && !plausible && looks).then_some(Verdict {
+                            rank,
+                            weighed: false,
+                            exact: true,
+                        });
+                        (verdict, verdict.is_some())
                     }
-                } else {
-                    0.0
+                    Some(mapped) => {
+                        let meant = Reading::new(lexicon::lexicon(target.lang), target, mapped);
+                        let situation = Situation {
+                            len: word.chars().count(),
+                            space: space || i > 0,
+                            follows: false,
+                            opening: i == 0
+                                && neutral_or_target_context(context, word, from, layout),
+                        };
+                        // A short word may ride on a neighbour with evidence of its own.
+                        match fixable(situation, &typed, &meant) {
+                            Some(verdict) => (Some(verdict), true),
+                            None => (
+                                fixable(
+                                    Situation {
+                                        follows: true,
+                                        ..situation
+                                    },
+                                    &typed,
+                                    &meant,
+                                ),
+                                false,
+                            ),
+                        }
+                    }
                 };
-                let bias = if shared && short && i == 0 {
-                    context_bias(context, word, source, target) * 9.0
-                } else {
-                    0.0
-                };
-                let mapped_score = target.score(&mapped)
-                    + frequency_bonus(target_frequency)
-                    + lexical_evidence.max(evidence)
-                    + bias;
-                let delta = mapped_score - original;
-                // Do not extend an edit into an already plausible word.
-                let plausible_short = len <= 2 && original >= 8.0 * len as f32;
-                if mapped != word && ((len >= 3 && delta < 0.0) || (plausible_short && delta < 5.0))
-                {
-                    scores[j] = f32::NEG_INFINITY;
+                let (Some(mapped), Some(verdict)) = (mapped, verdict) else {
+                    alive[j] = false;
                     continue;
+                };
+                ranks[j] += verdict.rank;
+                proven[j] |= strong;
+                if verdict.weighed {
+                    weighed[j].push(word);
                 }
-                scores[j] += mapped_score;
+                weak[j] |= !verdict.exact;
                 if !texts[j].is_empty() || space {
                     texts[j].insert(0, ' ');
                 }
                 texts[j].insert_str(0, &mapped);
-                if scores[j] > high {
-                    if Some(target.lang) != first.map(|k: usize| options[k].1.lang) {
-                        runner_up = high;
-                    }
-                    // Short function words can be ambiguous between two strong
-                    // words, but never expand left into a more plausible prefix.
-                    weak_prefix = i > 0 && delta < 0.0 && mapped != word;
+                let rank = |k: usize| match preferred {
+                    Some((lang, weight)) if options[k].1.lang == lang => ranks[k] + weight,
+                    _ => ranks[k],
+                };
+                if proven[j] && first.is_none_or(|k: usize| rank(j) > rank(k)) {
                     first = Some(j);
-                    high = scores[j];
-                } else if Some(target.lang) != first.map(|k| options[k].1.lang) {
-                    runner_up = runner_up.max(scores[j]);
                 }
             }
-            let Some(j) = first else { break };
-            let count = letters as f32;
-            // Very frequent conversational tokens can outweigh a rare but
-            // valid spelling at the start of a message. Never use that exception
-            // after a word in the current layout, even if it predates this run.
-            let opening = i == 0 && neutral_or_target_context(context, word, from, options[j].0);
+            let Some(j) = first else {
+                if alive.contains(&true) {
+                    continue;
+                }
+                break;
+            };
+            // A typo or a rare form is not enough when another keyboard reads it differently.
+            if weak[j] && (0..options.len()).any(|k| alive[k] && texts[k] != texts[j]) {
+                break;
+            }
             let chosen = options[j].1;
-            let shared = matches!((source.lang, chosen.lang), ("ru", "uk") | ("uk", "ru"));
-            let attested = chosen.observation(texts[j].trim_end());
-            let target_frequency = attested.unwrap_or_default();
-            let supported = space
-                && source.has_observations()
-                && i == 0
-                && source_word.is_none()
-                && attested.is_some()
-                && (shared || target_frequency >= 5 || original < 18.0);
-            if space && i == 0 && letters <= 5 && source_word.is_some() && target_frequency == 0 {
-                continue;
-            }
-            if space
-                && i == 0
-                && letters <= 3
-                && !shared
-                && target_frequency < 50
-                && options
-                    .iter()
-                    .any(|(_, p)| p.lang != chosen.lang && p.observation(word).is_some())
-            {
-                continue;
-            }
-            if i == 0
-                && letters == 3
-                && original >= 8.0 * count
-                && !opening
-                && !(shared && supported)
-            {
-                // A plausible short word following text in the current layout
-                // needs more evidence, even if Windows lacks a spelling pack.
-                continue;
-            }
-            let common_opening =
-                opening && frequency == 0 && (3..=5).contains(&letters) && target_frequency >= 500;
-            let observed = space
-                && i == 0
-                && letters == 3
-                && frequency == 0
-                && strong_word(target_frequency, original);
-            // Similar layouts can agree on the text while disagreeing on
-            // language. Require a unique leader and agreement from every
-            // competing reading within the usual confidence margin.
-            let margin = (count * 0.30).max(2.0);
-            let same_text = space
-                && i == 0
-                && letters >= 3
-                && (letters >= 4 || target_frequency > 0 || original < 12.0)
-                && frequency == 0
-                && high > runner_up
-                && scores
-                    .iter()
-                    .enumerate()
-                    .all(|(k, score)| high - score >= margin || texts[k] == texts[j]);
-            let short_pair =
-                supported && letters == 2 && target_frequency >= 50 && original < 10.0 && opening;
-            if weak_prefix
-                || (i == 0 && ((letters < 3 && !short_pair) || (!space && !common_opening)))
-                || high / count < 6.0
-                || (letters <= 3
-                    && !common_opening
-                    && !observed
-                    && !supported
-                    && high < source_score * 1.80)
-                || high - source_score < (count * 1.65).max(10.0)
-                || (!same_text && high - runner_up < margin)
-            {
-                continue;
-            }
             if !context.ends_with(&texts[j]) {
-                override_spelling = common_opening;
+                exempt.clone_from(&weighed[j]);
                 // Identical readings do not have to compete for the edit.
                 // Let preceding words choose the keyboard when the output
                 // would be the same in Russian and Ukrainian.
@@ -613,7 +778,7 @@ impl Services {
                 if i == 0 && space && matches!(chosen.lang, "ru" | "uk") {
                     for (k, &(other, alternative)) in options.iter().enumerate() {
                         if texts[k] != texts[j]
-                            || !scores[k].is_finite()
+                            || !alive[k]
                             || !matches!(
                                 (chosen.lang, alternative.lang),
                                 ("ru", "uk") | ("uk", "ru")
@@ -636,6 +801,7 @@ impl Services {
                         (source.lang, from),
                         (chosen.lang, layout),
                         home,
+                        lean_before(context, &texts[j], source, chosen),
                     ),
                     lang: chosen.lang,
                     text: texts[j].clone(),
@@ -655,26 +821,12 @@ impl Services {
         {
             return None;
         }
-        // A word of either language is never rewritten into the other one.
-        if cyrillic::pair(source.lang, edit.lang) {
-            let &(to, target) = options.iter().find(|(_, p)| p.lang == edit.lang)?;
-            let readers = [(source.lang, from, source), (target.lang, to, target)];
-            for &(old, new) in &changed {
-                let allowed = cyrillic::swap_allowed(old, new, edit.lang, |lang, word| {
-                    let &(_, layout, profile) = readers.iter().find(|r| r.0 == lang)?;
-                    self.known(layout, profile, word)
-                });
-                if !allowed {
-                    return None;
-                }
-            }
-        }
-        let vetoed = !override_spelling
-            && changed.iter().any(|&(old, _)| {
-                (old.chars().count() >= 3 || edit.text.trim_end().chars().count() == 2)
-                    && plain(old)
-                    && self.protected(from, old)
-            });
+        let vetoed = changed.iter().any(|&(old, _)| {
+            !exempt.contains(&old)
+                && (old.chars().count() >= 3 || edit.text.trim_end().chars().count() == 2)
+                && plain(old)
+                && self.protected(from, old)
+        });
         (!vetoed).then_some(edit)
     }
     // A search or message editor may expose a composite control as the focus
@@ -1157,6 +1309,132 @@ mod tests {
             assert!(result.is_none());
         }
     }
+    // The standard Windows layouts, letter keys only, for tests that run anywhere.
+    const KEYS: [(&str, &str); 3] = [
+        ("en", "qwertyuiop[]asdfghjkl;'zxcvbnm,."),
+        ("ru", "йцукенгшщзхъфывапролджэячсмитьбю"),
+        ("uk", "йцукенгшщзхїфівапролджєячсмитьбю"),
+    ];
+
+    fn keys(word: &str, from: &str, to: &str) -> Option<String> {
+        let row = |lang| {
+            KEYS.iter()
+                .find(|k| k.0 == lang)
+                .unwrap()
+                .1
+                .chars()
+                .collect::<Vec<_>>()
+        };
+        let (a, b) = (row(from), row(to));
+        word.chars()
+            .map(|c| Some(b[a.iter().position(|&x| x == c)?]))
+            .collect()
+    }
+
+    fn verdict(from: &str, to: &str, typed: &str, space: bool, opening: bool) -> Option<Verdict> {
+        let meant = keys(typed, from, to)?;
+        let typed_reading = Reading::new(
+            lexicon::lexicon(from),
+            profiles::lookup(from).unwrap(),
+            typed,
+        );
+        let meant_reading =
+            Reading::new(lexicon::lexicon(to), profiles::lookup(to).unwrap(), &meant);
+        let situation = Situation {
+            len: typed.chars().count(),
+            space,
+            follows: false,
+            opening,
+        };
+        fixable(situation, &typed_reading, &meant_reading)
+    }
+
+    #[test]
+    fn a_typo_never_becomes_a_word_of_nothing() {
+        // The report: "flufy" on the English keyboard became "адган".
+        for (space, opening) in [(true, true), (true, false), (false, true)] {
+            for to in ["ru", "uk"] {
+                assert!(verdict("en", to, "flufy", space, opening).is_none());
+            }
+        }
+        // Real words on the wrong keyboard still are fixed.
+        for (from, to, typed) in [
+            ("en", "ru", "ghbdtn"),
+            ("en", "uk", "ghbdsn"),
+            ("ru", "en", "руддщ"),
+        ] {
+            assert!(verdict(from, to, typed, true, true).is_some(), "{typed}");
+            assert!(verdict(from, to, typed, false, true).is_some(), "{typed}");
+        }
+        // A pause in the middle of a word of his own language is not the end of it.
+        for (from, to, typed) in [("en", "ru", "comp"), ("ru", "en", "прив")] {
+            assert!(verdict(from, to, typed, false, true).is_none(), "{typed}");
+        }
+    }
+
+    // Every third common word with one typo of each kind, on its own keyboard. Only
+    // a typo that is itself a very common word on the other keyboard may change,
+    // such as "умут" ("умрут") into "even". No Windows layouts needed.
+    #[test]
+    fn typos_of_common_words_stay_as_typed() {
+        let mut checked = 0;
+        let mut changed = Vec::new();
+        for (from, to) in [("en", "ru"), ("en", "uk"), ("ru", "en"), ("uk", "en")] {
+            let lexicon = lexicon::lexicon(from).unwrap();
+            let row: Vec<char> = KEYS
+                .iter()
+                .find(|k| k.0 == from)
+                .unwrap()
+                .1
+                .chars()
+                .collect();
+            let letters: Vec<char> = row.iter().copied().filter(|c| c.is_alphabetic()).collect();
+            let mut common = Vec::new();
+            lexicon.each(|word, zipf| {
+                if zipf >= 4.0
+                    && (5..=12).contains(&word.chars().count())
+                    && keys(word, from, to).is_some()
+                {
+                    common.push(word.to_owned());
+                }
+            });
+            assert!(common.len() > 2000, "{from}: {}", common.len());
+            for word in common.iter().step_by(3) {
+                let chars: Vec<char> = word.chars().collect();
+                let i = 1 + word.len() % (chars.len() - 2);
+                let near = letters[(letters.iter().position(|&c| c == chars[i]).unwrap_or(0) + 1)
+                    % letters.len()];
+                let mut typos = vec![
+                    [&chars[..i], &chars[i + 1..]].concat(),
+                    [&chars[..=i], &chars[i..]].concat(),
+                    [&chars[..i], &[near], &chars[i + 1..]].concat(),
+                ];
+                if chars[i] != chars[i + 1] {
+                    typos.push([&chars[..i], &[chars[i + 1], chars[i]], &chars[i + 2..]].concat());
+                }
+                for typo in typos {
+                    let typo: String = typo.into_iter().collect();
+                    for (space, opening) in [(true, true), (false, true)] {
+                        if verdict(from, to, &typo, space, opening).is_some() {
+                            changed.push(format!(
+                                "{word} -> {typo} -> {}",
+                                keys(&typo, from, to).unwrap()
+                            ));
+                        }
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 20_000, "{checked}");
+        println!("{} of {checked}: {changed:?}", changed.len());
+        assert!(
+            changed.len() * 1000 <= checked,
+            "{} of {checked}: {changed:?}",
+            changed.len()
+        );
+    }
+
     #[test]
     fn only_a_plain_word() {
         assert!(plain("рщц") && plain("Руддщ"));
@@ -1204,6 +1482,65 @@ mod tests {
         assert!(s.candidate("hello ", find("en"), true).is_none());
     }
     #[test]
+    fn words_before_an_edit_choose_between_russian_and_ukrainian() {
+        let (ru, uk) = (
+            profiles::lookup("ru").unwrap(),
+            profiles::lookup("uk").unwrap(),
+        );
+        // Nothing before the edit, on the line or in the field.
+        assert_eq!(lean_before("єтом ", "этом ", uk, ru), 0.0);
+        assert_eq!(lean_before("це він\nєтом ", "этом ", uk, ru), 0.0);
+        assert!(lean_before("что ты сделал єтом ", "этом ", uk, ru) > 0.0);
+        assert!(lean_before("що він робить єтом ", "этом ", uk, ru) < 0.0);
+        // Browser editors use non-breaking spaces, two bytes each.
+        assert!(lean_before("що він робить\u{a0}єтом ", "этом ", uk, ru) < 0.0);
+        // Words both languages share do not decide, the ones before them do.
+        for shared in ["я", "у", "так", "до", "на", "в", "реально"] {
+            assert_eq!(
+                lean_before(&format!("{shared} єтом "), "этом ", uk, ru),
+                0.0,
+                "{shared}"
+            );
+        }
+        assert!(lean_before("він так до єтом ", "этом ", uk, ru) < 0.0);
+        // Words the edit leaves as they are still count.
+        assert!(lean_before("що він робить єтом ", "робить этом ", uk, ru) < 0.0);
+    }
+    #[test]
+    #[ignore = "requires installed Windows RU and UK layouts"]
+    fn russian_on_the_ukrainian_keyboard_moves_to_russian_without_input() {
+        let mut layouts = [std::ptr::null_mut(); 64];
+        let n = unsafe { GetKeyboardLayoutList(64, layouts.as_mut_ptr()) };
+        let find = |lang: &str| {
+            layouts[..n as usize]
+                .iter()
+                .copied()
+                .find(|&l| profile(l).is_some_and(|p| p.lang == lang))
+                .unwrap()
+        };
+        let (ru, uk) = (find("ru"), find("uk"));
+        let mut s = Services::open().unwrap();
+        for (from, line, text, after) in [
+            (uk, "єтом ", "этом ", ru),
+            (uk, "Да реально єтом ", "этом ", ru),
+            (uk, "я єтом ", "этом ", ru),
+            (uk, "поєтому ", "поэтому ", ru),
+            (uk, "віполняй ", "выполняй ", ru),
+            (uk, "это новые программі ", "программы ", ru),
+            (uk, "що він робить єтом ", "этом ", uk),
+        ] {
+            let word = line.split_whitespace().next_back().unwrap();
+            let edit = s
+                .candidate_in(line, &format!("{word} "), from, true)
+                .expect(line);
+            assert_eq!(
+                (edit.text.as_str(), edit.layout == after),
+                (text, true),
+                "{line}"
+            );
+        }
+    }
+    #[test]
     fn only_a_continuous_run_can_be_corrected() {
         let letter = Check {
             id: 1,
@@ -1211,6 +1548,7 @@ mod tests {
             focus: 2,
             typed: 0,
             space: false,
+            erase: false,
             armed: false,
             at: Instant::now(),
         };
@@ -1236,6 +1574,50 @@ mod tests {
         assert_eq!(recent_text("рщц фку нщг ", 4), Some("нщг "));
         assert_eq!(recent_text("руддщ ", 3), Some(""));
         assert_eq!(recent_text("рщц фку нщг ", 1), Some(""));
+    }
+
+    #[test]
+    fn a_word_changed_while_typing_is_still_one_run() {
+        // 'l' letter, '<' Backspace, '_' Space, '.' any key that breaks the run, digits: seconds before.
+        let run = |keys: &str| {
+            let (mut last, mut id, mut at) = (None::<Check>, 0, Instant::now());
+            for key in keys.chars() {
+                if let Some(wait) = key.to_digit(16) {
+                    at += Duration::from_secs(wait.into());
+                    continue;
+                }
+                id += 1;
+                if key == '.' {
+                    continue;
+                }
+                last = Check {
+                    id,
+                    win: 1,
+                    focus: 2,
+                    typed: 0,
+                    space: key == '_',
+                    erase: key == '<',
+                    armed: false,
+                    at,
+                }
+                .advance(last);
+            }
+            last.map(|c| (c.typed, c.armed))
+        };
+        // "віполнч", two letters erased, "няй" and a space: the whole word is his.
+        assert_eq!(run("lllllll<<lll_"), Some((9, true)));
+        assert_eq!(recent_text("текст віполняй ", 9), Some("віполняй "));
+        // A pause after an erased letter is not the end of a word.
+        assert_eq!(run("lllll<"), Some((4, false)));
+        // Thinking in the middle of a word is fine, coming back much later is not.
+        assert_eq!(run("lllll5lll_"), Some((9, true)));
+        assert_eq!(run("lllllblll_"), Some((4, true)));
+        // Erasing past the typed letters reaches older text, which stays protected.
+        assert_eq!(run("ll<<<<lll_"), Some((4, true)));
+        assert_eq!(recent_text("старий ", 4), Some(""));
+        assert_eq!(run("llll.lll_"), Some((4, true)));
+        assert_eq!(run("lll<<<_"), Some((1, true)));
+        assert_eq!(recent_text("слово ", 1), Some(""));
     }
 
     #[test]
@@ -1339,12 +1721,17 @@ mod tests {
                 "{typed}"
             );
         }
-        // A RU<->UK fix keeps the keyboard. Without spelling packs a long word
-        // cannot be proven to be a word in neither language, so it stays.
-        for (from, typed, expected) in [(ru, "привыт ", "привіт "), (uk, "віход ", "выход ")] {
-            let got = s.candidate(typed, from, true).unwrap();
-            assert_eq!((got.text.as_str(), got.layout), (expected, from), "{typed}");
-            assert!(without_packs.candidate(typed, from, true).is_none(), "{typed}");
+        // A RU<->UK fix with nothing before it moves the keyboard, with or
+        // without spelling packs.
+        for (from, to, typed, expected) in [
+            (ru, uk, "привыт ", "привіт "),
+            (uk, ru, "віход ", "выход "),
+            (uk, ru, "віполняй ", "выполняй "),
+        ] {
+            for services in [&mut s, &mut without_packs] {
+                let got = services.candidate(typed, from, true).expect(typed);
+                assert_eq!((got.text.as_str(), got.layout), (expected, to), "{typed}");
+            }
         }
         for (from, typed) in [
             (ru, "ты "),
@@ -1380,6 +1767,19 @@ mod tests {
             (ru, "https://рщц "),
             (en, "ghbdtn_123 "),
             (en, "gHbDtN "),
+            // A typo of a known word is his, whatever the other keyboard makes of it.
+            (en, "flufy "),
+            (en, "flufy"),
+            (en, "the cat is flufy "),
+            (en, "flufy, "),
+            (en, "helo "),
+            (en, "sdk "),
+            (en, "lyubym "),
+            (en, "sluzhby "),
+            (ru, "аферй "),
+            (ru, "В нем вы птшете "),
+            (uk, "туушка "),
+            (uk, "Доки Більбо підбирав камінці, пвук "),
         ] {
             assert!(
                 s.candidate(typed, from, typed.ends_with(' ')).is_none(),
@@ -1420,7 +1820,8 @@ mod tests {
                 let stat = stats.entry(lang).or_insert([0usize; 9]);
                 let raw = format!("{prefix}{word} ");
                 stat[0] += 1;
-                if s.candidate(&raw, from, true).is_some() {
+                if let Some(edit) = s.candidate(&raw, from, true) {
+                    println!("false edit {word} -> {}", edit.text);
                     stat[1] += 1;
                 }
                 for (i, _) in word.char_indices().skip(1) {
@@ -1451,7 +1852,7 @@ mod tests {
                     stat[7] += 1;
                     let c = s.candidate_in(&context, &scrambled, other, true);
                     if c.as_ref()
-                        .is_some_and(|e| e.layout == other && e.text.trim() == word)
+                        .is_some_and(|e| e.layout == from && e.text.trim() == word)
                     {
                         stat[8] += 1;
                     }
@@ -1460,6 +1861,166 @@ mod tests {
             }
         }
         println!("words, false edits, pauses, false pauses, shared with prefix, right layout, wrong layout, distinct, fixed: {stats:?}");
+    }
+
+    // Run after bench/layout_testset.py with AERRA_LAYOUT_EVAL pointing to tune.tsv or
+    // held.tsv. Prints, per kind and keyboard pair, how many right words were edited
+    // and how many wrong-keyboard words were restored. AERRA_LAYOUT_EVAL_FAILS names a
+    // file for the failures, for the tuning part only. No typing, no focus change.
+    #[test]
+    #[ignore = "requires installed EN, RU and UK layouts and bench/layout_testset.py"]
+    fn layout_eval() {
+        use std::fmt::Write as _;
+        let data = std::fs::read_to_string(std::env::var("AERRA_LAYOUT_EVAL").unwrap()).unwrap();
+        let mut layouts = [std::ptr::null_mut(); 64];
+        let n = unsafe { GetKeyboardLayoutList(64, layouts.as_mut_ptr()) };
+        let find = |lang: &str| {
+            layouts[..n as usize]
+                .iter()
+                .copied()
+                .find(|&l| profile(l).is_some_and(|p| p.lang == lang))
+                .unwrap()
+        };
+        let mut s = Services::open().unwrap();
+        // [cases, edits, exact restorations, skipped]
+        let mut stats = std::collections::BTreeMap::<(String, String), [usize; 4]>::new();
+        let mut totals = std::collections::BTreeMap::<(bool, String), [usize; 4]>::new();
+        let mut fails = String::new();
+        let mut times = Vec::new();
+        for row in data.lines() {
+            let cols: Vec<&str> = row.split('\t').collect();
+            let [kind, lang, active, prefix, word, space] = cols[..] else {
+                panic!("{row}")
+            };
+            let (to, from) = (find(lang), find(active));
+            let right = lang == active;
+            let pair = format!("{lang}>{active}");
+            let typed = if right {
+                Some(word.to_owned())
+            } else {
+                remap(word, to, from)
+            };
+            let stat = stats.entry((kind.to_owned(), pair.clone())).or_default();
+            let total = totals.entry((right, pair)).or_default();
+            let Some(typed) = typed.filter(|t| right || t != word) else {
+                stat[3] += 1;
+                total[3] += 1;
+                continue;
+            };
+            let space = space == "1";
+            let recent = format!("{typed}{}", if space { " " } else { "" });
+            let context = format!("{prefix}{recent}");
+            let started = Instant::now();
+            let edit = s.candidate_in(&context, &recent, from, space);
+            times.push(started.elapsed());
+            stat[0] += 1;
+            total[0] += 1;
+            if let Some(edit) = edit {
+                stat[1] += 1;
+                total[1] += 1;
+                let exact = !right && edit.text.trim_end() == word;
+                if exact {
+                    stat[2] += 1;
+                    total[2] += 1;
+                } else {
+                    let _ = writeln!(
+                        fails,
+                        "{kind}\t{lang}>{active}\t{prefix}{typed}\t=> {}",
+                        edit.text
+                    );
+                }
+            } else if !right {
+                let _ = writeln!(
+                    fails,
+                    "{kind}\t{lang}>{active}\t{prefix}{typed}\tmissed {word}"
+                );
+            }
+        }
+        if let Ok(path) = std::env::var("AERRA_LAYOUT_EVAL_FAILS") {
+            std::fs::write(path, fails).unwrap();
+        }
+        println!("kind pair: cases, edits, exact, skipped");
+        for ((kind, pair), [cases, edits, exact, skipped]) in &stats {
+            println!("{kind:20} {pair} {cases:5} {edits:5} {exact:5} {skipped:4}");
+        }
+        for ((right, pair), [cases, edits, exact, _]) in &totals {
+            if *right {
+                println!(
+                    "RIGHT {pair} {cases} words, {edits} false edits, {:.2} per 1000",
+                    1000.0 * *edits as f64 / *cases as f64
+                );
+            } else {
+                println!(
+                    "WRONG {pair} {cases} words, {exact} fixed ({:.1}%), {} bad edits",
+                    100.0 * *exact as f64 / *cases as f64,
+                    edits - exact
+                );
+            }
+        }
+        times.sort();
+        let mean = times.iter().sum::<Duration>() / times.len() as u32;
+        println!(
+            "check time mean {mean:?} p99 {:?} max {:?}",
+            times[times.len() * 99 / 100],
+            times.last().unwrap()
+        );
+    }
+
+    // The evidence `fixable` sees, one row per test case and other keyboard, to tune
+    // the rule offline: AERRA_LAYOUT_EVAL=tune.tsv AERRA_LAYOUT_FEATURES=out.tsv.
+    #[test]
+    #[ignore = "requires installed EN, RU and UK layouts and bench/layout_testset.py"]
+    fn layout_features() {
+        use std::fmt::Write as _;
+        let data = std::fs::read_to_string(std::env::var("AERRA_LAYOUT_EVAL").unwrap()).unwrap();
+        let mut layouts = [std::ptr::null_mut(); 64];
+        let n = unsafe { GetKeyboardLayoutList(64, layouts.as_mut_ptr()) };
+        let find = |lang: &str| {
+            layouts[..n as usize]
+                .iter()
+                .copied()
+                .find(|&l| profile(l).is_some_and(|p| p.lang == lang))
+                .unwrap()
+        };
+        let f = |x: Option<f32>| x.map_or("-".to_owned(), |z| format!("{z:.2}"));
+        let mut out = String::new();
+        for row in data.lines() {
+            let cols: Vec<&str> = row.split('\t').collect();
+            let [kind, lang, active, prefix, word, space] = cols[..] else {
+                panic!("{row}")
+            };
+            let from = find(active);
+            let Some(typed) = (if lang == active {
+                Some(word.to_owned())
+            } else {
+                remap(word, find(lang), from)
+            }) else {
+                continue;
+            };
+            let source = profile(from).unwrap();
+            let context = format!("{prefix}{typed}{}", if space == "1" { " " } else { "" });
+            let t = Reading::new(lexicon::lexicon(active), source, &typed);
+            for other in ["en", "ru", "uk"] {
+                if other == active || cyrillic::pair(active, other) {
+                    continue;
+                }
+                let to = find(other);
+                let Some(mapped) = convert(&typed, from, to).filter(|m| *m != typed) else {
+                    continue;
+                };
+                let m = Reading::new(lexicon::lexicon(other), profile(to).unwrap(), &mapped);
+                let opening = neutral_or_target_context(&context, &typed, from, to);
+                let goal = lang != active && mapped == word;
+                let _ = writeln!(
+                    out,
+                    "{kind}\t{lang}\t{active}\t{other}\t{}\t{space}\t{}\t{}\t{}\t{}\t{}\t{:.1}\t{}\t{}\t{:.1}\t{}\t{mapped}",
+                    typed.chars().count(), u8::from(opening), u8::from(goal),
+                    f(t.word()), f(t.near()), u8::from(t.extends()), t.score(),
+                    f(m.word()), f(m.near()), m.score(), typed
+                );
+            }
+        }
+        std::fs::write(std::env::var("AERRA_LAYOUT_FEATURES").unwrap(), out).unwrap();
     }
 
     // Run after bench/layout_sample.py with AERRA_LAYOUT_SAMPLE pointing to

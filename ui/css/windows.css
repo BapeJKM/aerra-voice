@@ -1,0 +1,68 @@
+/* Slate for the floating windows: what they share, and the popup. quick.css has the Translate window. */
+:root {
+  --ink-blue: light-dark(#174fad, #9fbfff);
+  --paper: light-dark(#eaf2ff, #192941);
+  --rule: color-mix(in srgb, var(--text) 10%, transparent);
+  --quiet: color-mix(in srgb, var(--text) 63%, var(--surface));
+}
+.floating body { font-family: "Segoe UI Variable Text","Segoe UI",sans-serif; }
+.quick, .bubble {
+  border: 1px solid light-dark(#cfd9e8,#39414d);
+  border-radius: 18px;
+  box-shadow: inset 0 1px 0 light-dark(#fff,#ffffff14), 0 2px 5px #06102433;
+}
+
+/* One key material for everything that starts an action, the same as on the keyboard and the TV. */
+.key, .bubble #replace {
+  --top: light-dark(#fff,#4a5462); --bottom: light-dark(#f1f4f9,#3b4451); --edge: light-dark(#aab4c3,#1a2029);
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 32px;
+  margin: 0 0 3px;
+  padding: 0 13px;
+  border: 0;
+  border-radius: 9px;
+  color: var(--text);
+  font: 600 13.5px/1 "Segoe UI Variable Text","Segoe UI",sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  background: linear-gradient(var(--top),var(--bottom));
+  box-shadow: inset 0 1px 0 #ffffff4d, 0 3px 0 var(--edge), 0 4px 5px #06112740;
+  transition: transform .08s, box-shadow .08s, filter .15s, color .2s;
+}
+.key svg { flex: none; width: 16px; height: 16px; stroke-width: 2; }
+.key:hover, .bubble #replace:hover { filter: brightness(1.07); }
+.key:is(:active,.pressed,.down), .bubble #replace:active { transform: translateY(2px); box-shadow: inset 0 1px 0 #ffffff33, 0 1px 0 var(--edge), 0 1px 2px #06112740; }
+.key.blue, .bubble #replace { --top: #4a86f2; --bottom: #2360d2; --edge: #17408f; color: #fff; text-shadow: 0 1px 1px #0b3a8680; }
+.key.red { --top: #dd5049; --bottom: #bf352f; --edge: #731d19; color: #fff; }
+.key.red svg { fill: currentColor; }
+.key.rest { --top: light-dark(#dbe2ec,#2f3640); --bottom: light-dark(#d3dbe7,#2b313a); --edge: light-dark(#bcc6d5,#1c2027); color: light-dark(#5c6a7f,#99a4b3); transform: translateY(2px); box-shadow: 0 1px 0 var(--edge); }
+.key:disabled { cursor: default; }
+.key:disabled:hover { filter: none; }
+
+/* The translation is wiped in like a line being written. */
+.quick-result.fresh .quick-output, .bubble.fresh .translation { mask: linear-gradient(100deg,#000 40%,transparent 60%) 100% 0 / 260% 100% no-repeat; animation: written .5s ease-out both; }
+@keyframes written { from { mask-position: 100% 0; } to { mask-position: 0 0; } }
+
+/* Popup */
+.bubble { padding: 11px 12px 13px 16px; gap: 7px; }
+.bubble .grip { margin-left: -8px; color: var(--quiet); opacity: .7; }
+.langs { font-size: 12.5px; color: var(--quiet); }
+.translation { font-size: 17px; font-weight: 500; letter-spacing: -.012em; }
+.bubble-btn { border-radius: 9px; font-weight: 500; }
+.bubble-foot { gap: 6px; padding-right: 13px; }
+.bubble-foot .bubble-btn { height: 30px; padding-inline: 10px; }
+.bubble-foot .bubble-btn.icon { width: 32px; padding: 0; }
+.bubble-foot .bubble-btn.icon svg { width: 16px; height: 16px; stroke-width: 1.8; }
+.bubble #replace { height: 30px; font-size: 13px; }
+.bubble.fresh { animation: pop .3s cubic-bezier(.2,1.25,.4,1); transform-origin: 30% 0; }
+@keyframes pop { from { opacity: 0; transform: translateY(-7px) scale(.96); } }
+.floating .picker-panel { border-radius: 14px; }
+@media (prefers-reduced-motion: reduce) {
+  .fresh, .fresh * { animation: none !important; }
+  .fresh * { mask: none !important; }
+}

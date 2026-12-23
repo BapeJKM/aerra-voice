@@ -61,8 +61,11 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .inner_size(960.0, 680.0)
         .min_inner_size(720.0, 520.0)
         .visible(false)
-        .additional_browser_args(WEBVIEW_ARGS)
-        .build()?;
+        .additional_browser_args(WEBVIEW_ARGS);
+    // On Windows the page draws the frame (ui/js/titlebar.js). The shadow, the resize edges and snapping stay.
+    #[cfg(windows)]
+    let main = main.decorations(false).shadow(true);
+    let main = main.build()?;
     #[cfg(target_os = "macos")]
     {
         let _ = &main;
@@ -181,6 +184,9 @@ pub fn setup(app: &App, core: &Arc<Core>) -> Result<(), Box<dyn std::error::Erro
         .build(app)?;
     if !std::env::args_os().any(|arg| arg == "--background") {
         open_main(handle, None).map_err(io::Error::other)?;
+    } else {
+        #[cfg(windows)]
+        rest_page(handle, false);
     }
     #[cfg(windows)]
     super::tray_style::install(&main);
@@ -210,6 +216,28 @@ pub(super) fn system_language() -> UiLanguage {
     }
 }
 
+/// WebView2 does not notice that its window was minimised or hidden and keeps drawing: the snow of a
+/// minimised window took 10% of a core. Tell it, then `document.hidden` is true and the page rests.
+#[cfg(windows)]
+pub fn rest_page(app: &AppHandle, opening: bool) {
+    static RESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(main) = app.get_webview_window("main") else { return };
+    let seen = opening || main.is_visible().unwrap_or(true) && !main.is_minimized().unwrap_or(false);
+    if RESTING.swap(!seen, std::sync::atomic::Ordering::AcqRel) != seen {
+        return;
+    }
+    let page: &tauri::Webview = main.as_ref();
+    if seen {
+        let _ = page.show();
+        // The window got the focus while its page could not take it.
+        if !opening && main.is_focused().unwrap_or(false) {
+            let _ = page.set_focus();
+        }
+    } else {
+        let _ = page.hide();
+    }
+}
+
 pub fn open_main(app: &AppHandle, page: Option<&str>) -> Result<(), &'static str> {
     let main = app.get_webview_window("main").ok_or(UI_ERROR)?;
     if let Some(page) = page {
@@ -226,8 +254,13 @@ pub fn open_main(app: &AppHandle, page: Option<&str>) -> Result<(), &'static str
         main.eval(format!("location.hash = {hash}"))
             .map_err(|_| UI_ERROR)?;
     }
+    #[cfg(windows)]
+    rest_page(app, true);
     main.unminimize().map_err(|_| UI_ERROR)?;
     main.show().map_err(|_| UI_ERROR)?;
+    // Restoring a closed window can report a size before it is shown, which puts the page to rest.
+    #[cfg(windows)]
+    rest_page(app, true);
     main.set_focus().map_err(|_| UI_ERROR)
 }
 
@@ -352,6 +385,10 @@ fn updater(app: &AppHandle) -> Result<Option<tauri_plugin_updater::Updater>, &'s
 }
 
 pub async fn check_update(app: &AppHandle) -> Result<UpdateStatus, &'static str> {
+    if super::startup::packaged() {
+        // The Microsoft Store updates its package, and package files are read-only.
+        return Err("update_store");
+    }
     let update = match updater(app)? {
         Some(updater) => updater.check().await.map_err(|_| "network_error")?,
         None => return Err("update_unavailable"),
@@ -367,6 +404,9 @@ pub async fn check_update(app: &AppHandle) -> Result<UpdateStatus, &'static str>
 }
 
 pub async fn install_update(app: &AppHandle) -> Result<(), &'static str> {
+    if super::startup::packaged() {
+        return Err("update_store");
+    }
     static DOWNLOAD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _download = DOWNLOAD.try_lock().map_err(|_| "update_busy")?;
     let core = app.state::<Arc<Core>>();
@@ -392,17 +432,24 @@ pub async fn install_update(app: &AppHandle) -> Result<(), &'static str> {
     app.restart();
 }
 
-/// Help pages the interface may open, by name. The webview never passes a URL itself.
+/// Help pages and the report email the interface may open, by name. The webview never passes a URL itself.
 pub(crate) fn link_url(link: &str) -> Option<&'static str> {
     Some(match link {
         "openrouter" => "https://openrouter.ai/",
         "openrouter_keys" => "https://openrouter.ai/settings/keys",
         "openrouter_credits" => "https://openrouter.ai/settings/credits",
+        "privacy" => "https://voice.aerra.io/privacy",
+        // Store policy 11.16. The user writes and sends the email: nothing is attached for them.
+        "report_ai" => concat!(
+            "mailto:contact.aerra.ai@gmail.com?subject=Aerra%20Voice%20",
+            env!("CARGO_PKG_VERSION"),
+            "%3A%20AI%20output"
+        ),
         _ => return None,
     })
 }
 
-/// Open a help page from `link_url` in the default browser.
+/// Open a page from `link_url` in the default browser, or the email in the mail program.
 pub fn open_link(link: &str) -> Result<(), &'static str> {
     let url = link_url(link).ok_or("invalid_setting")?;
     #[cfg(windows)]
@@ -437,8 +484,18 @@ mod link_tests {
         for name in ["openrouter", "openrouter_keys", "openrouter_credits"] {
             assert!(link_url(name).unwrap().starts_with("https://openrouter.ai/"));
         }
+        assert_eq!(link_url("privacy"), Some("https://voice.aerra.io/privacy"));
         assert_eq!(link_url("https://example.com"), None);
         assert_eq!(link_url(""), None);
+    }
+
+    #[test]
+    fn an_ai_report_carries_the_version_and_no_text() {
+        let version = env!("CARGO_PKG_VERSION");
+        assert_eq!(
+            link_url("report_ai").unwrap(),
+            format!("mailto:contact.aerra.ai@gmail.com?subject=Aerra%20Voice%20{version}%3A%20AI%20output")
+        );
     }
 }
 

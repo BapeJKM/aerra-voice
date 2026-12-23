@@ -5,19 +5,26 @@ import { t, setLanguage, getLanguage, errorText } from "./i18n.js";
 import { h, icon } from "./dom.js";
 import { isLong, startCountdown } from "./eta.js";
 import { noticeHotkeys } from "./hotkey-notice.js";
-import { setupCaptions } from "./captions/dialog.js";
 import { homePage } from "./pages/home.js";
 import { historyPage } from "./pages/history.js";
 import { dictionaryPage } from "./pages/dictionary.js";
 import { hotkeysPage } from "./pages/hotkeys.js";
 import { settingsPage } from "./pages/settings.js";
 
+import { subtitlesPage, watchCaptions } from "./pages/subtitles.js";
 import { usagePage } from "./pages/usage.js";
+import { renderHardware } from "./hardware.js";
+import { sound, warm } from "./sound.js";
+import { labelTitlebar } from "./titlebar.js";
+import { startWinter } from "./winter.js";
 import { setupModels } from "./pages/setup.js";
 
+// Capture needs Windows. The browser preview shows the page everywhere.
+const captionsSupported = isMock || navigator.userAgent.includes("Windows");
 const pages = {
   home: { render: homePage, icon: "home", label: "nav_home" },
   usage: { render: usagePage, icon: "usage", label: "nav_usage" },
+  ...(captionsSupported ? { subtitles: { render: subtitlesPage, icon: "captions", label: "cc_title" } } : {}),
   history: { render: historyPage, icon: "history", label: "nav_history" },
   dictionary: { render: dictionaryPage, icon: "book", label: "nav_dictionary" },
   hotkeys: { render: hotkeysPage, icon: "keyboard", label: "nav_hotkeys" },
@@ -57,7 +64,7 @@ export const app = {
     queue = result.catch(() => {});
     return result;
   },
-  /** Subscribe to app changes ("settings" | "status" | "state" | "dictation"); returns unsubscribe. */
+  /** Subscribe to app changes ("settings" | "status" | "state" | "dictation" | "menu"); returns unsubscribe. */
   on(fn) { app.listeners.add(fn); return () => app.listeners.delete(fn); },
   emit(kind, data) { for (const fn of app.listeners) fn(kind, data); },
   go(route) { location.hash = "#" + route; },
@@ -75,6 +82,7 @@ export const app = {
 };
 
 let current = { name: "", dispose: () => {} };
+let lastPage = "home"; // where Back in Settings returns to
 let queue = Promise.resolve();
 
 async function start() {
@@ -137,10 +145,12 @@ async function start() {
 
   window.addEventListener("hashchange", () => route());
   window.addEventListener("unhandledrejection", (e) => { e.preventDefault(); toastError(e.reason); });
+  document.addEventListener("change", (e) => { if (e.target.closest(".switch")) sound.play("switch"); });
+  // Subscribe before the page is drawn: a capture can already be running when the window opens.
+  if (captionsSupported) await watchCaptions(app).catch(toastError);
   route();
-  if (document.querySelector("[data-native-captions]") && (isMock || navigator.userAgent.includes("Windows"))) {
-    setupCaptions(app).catch(toastError);
-  }
+  startWinter();
+  warm("ui");
   if (app.settings.setup_complete === false) setupModels(app).catch(app.toastError);
   setTimeout(backgroundCheck, UPDATE_FIRST_CHECK_MS);
   setInterval(backgroundCheck, UPDATE_CHECK_EVERY_MS);
@@ -169,22 +179,28 @@ function backgroundCheck() {
 function applyLook() {
   setLanguage(app.settings.ui_language);
   document.documentElement.dataset.theme = app.settings.theme || "system";
+  labelTitlebar();
   renderNav();
   renderState();
 }
 
+const nav = document.getElementById("nav");
 function renderNav() {
-  const nav = document.getElementById("nav");
-  nav.setAttribute("aria-label", t("nav_settings"));
+  nav.setAttribute("aria-label", t("main_navigation"));
+  // The tray opens the captions by clicking #open-captions.
   nav.replaceChildren(...Object.entries(pages).map(([name, p]) =>
-    h("a", { href: "#" + name, "data-page": name, "aria-label":t(p.label),title:t(p.label) }, icon(p.icon), h("span", null, t(p.label)))));
+    h("a", { href: "#" + name, "data-page": name, id: name === "subtitles" ? "open-captions" : null, "aria-label":t(p.label),title:t(p.label) }, icon(p.icon), h("span", null, t(p.label)))));
   markNav();
 }
+nav.addEventListener("click", (e) => {
+  const link = e.target.closest("a");
+  if (link) app.emit("menu", link.dataset.page);
+});
 
 function markNav() {
-  // Home shows the state in its own headline; the header repeats it only on other pages.
+  // Home shows the state in its own headline; the sidebar repeats it only on other pages.
   document.getElementById("state-chip").classList.toggle("on-home", current.name === "home");
-  for (const a of document.querySelectorAll("#nav a")) {
+  for (const a of nav.querySelectorAll("a")) {
     if (a.dataset.page === current.name) a.setAttribute("aria-current", "page");
     else a.removeAttribute("aria-current");
   }
@@ -192,8 +208,9 @@ function markNav() {
 
 function renderState() {
   const s = app.status;
+  renderHardware(document.getElementById("hardware"), app);
   const key = s.state === "idle" && !s.engine_ready ? "not_ready" : s.state;
-  // Idle and ready says nothing: the header only speaks while something is happening.
+  // Idle and ready says nothing: the sidebar only speaks while something is happening.
   document.getElementById("state-chip").dataset.state = app.loading && key === "idle" ? "loading" : key;
   document.getElementById("state-text").textContent =
     t(app.loading ? "loading_" + app.loading : "state_" + key) + (app.long && (!app.loading || app.long.short) && s.state === "transcribing" ? " · " + (app.loading ? app.long.short : app.long.text) : "")
@@ -212,13 +229,21 @@ function route(force = false) {
     return;
   }
   current.dispose();
-  const main = document.getElementById("main");
   const result = pages[page].render(app, sub);
-  main.replaceChildren(result.el);
+  document.getElementById("heading").replaceChildren(result.el.querySelector(".page-head"));
+  // Settings put their categories in the place of the main menu.
+  if (page !== "settings") lastPage = page;
+  // The menu itself stays in the document: the tray looks for #open-captions in it.
+  nav.hidden = !!result.nav;
+  document.getElementById("nav-slot").replaceChildren(nav, ...(result.nav
+    ? [h("a.back", { href: "#" + lastPage }, icon("arrow"), t("cc_back")), result.nav] : []));
+  document.body.dataset.page = page;
+  document.getElementById("view").replaceChildren(result.el);
   current = { name: page, dispose: result.dispose || (() => {}) };
   markNav();
   if (sub && page !== "settings") requestAnimationFrame(() => document.getElementById(sub)?.scrollIntoView());
-  else window.scrollTo(0, 0);
+  // With the frame drawn by the page the body scrolls, otherwise the document does.
+  else { window.scrollTo(0, 0); document.body.scrollTop = 0; }
 }
 
 function toast(message, level = "info") {
@@ -231,5 +256,6 @@ function toastError(e) {
   toast(errorText(e), "error");
 }
 
-noticeHotkeys(() => app.settings, () => toast(t("hotkey_in_app")));
+// On Hotkeys the keys are there to be tried, and the page shows what they do.
+noticeHotkeys(() => app.settings, () => { if (current.name !== "hotkeys") toast(t("hotkey_in_app")); });
 start();

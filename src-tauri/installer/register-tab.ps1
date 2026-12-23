@@ -4,7 +4,9 @@ param([Parameter(Mandatory)][ValidatePattern('^[a-p]{32}$')][string]$ExtensionId
 $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:APPDATA 'AerraVoice'
 $exe = Join-Path $env:LOCALAPPDATA 'Aerra Voice/aerra-voice.exe'
-if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Install Aerra Voice first.' }
+# The Microsoft Store package has no stable path of its own, only this alias.
+if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { $exe = Join-Path $env:LOCALAPPDATA 'Microsoft/WindowsApps/aerra-voice.exe' }
+if (!(Get-Item -LiteralPath $exe -ErrorAction SilentlyContinue)) { throw 'Install Aerra Voice first.' }
 $path = Join-Path $root 'tab-host.json'
 $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\io.aerra.voice'
 if ((Test-Path -LiteralPath $key) -and (Get-Item -LiteralPath $key).GetValue('') -ne $path) {

@@ -228,6 +228,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_short_phrase_goes_again_with_the_next_one() {
+        let mut held = vec![0.1, 0.2];
+        assert_eq!(join_held(&mut held, vec![0.3]), [0.1, 0.2, 0.3]);
+        assert!(held.is_empty());
+        assert_eq!(join_held(&mut held, vec![0.4]), [0.4]);
+        // The shortest cloud phrase is far below the limit, so it is held and not fatal.
+        assert!(CLOUD_MIN_SEGMENT_FRAMES * FRAME_SIZE < HELD_LIMIT);
+    }
+
+    #[test]
+    fn speech_after_a_window_change_is_kept_apart() {
+        let mut output = Output { text: "Typed already.".into(), ..Default::default() };
+        assert_eq!(output.whole(), "Typed already.");
+        output.set_aside("injection_focus_changed", "Said");
+        output.set_aside("", "");
+        output.set_aside("", ", then more.");
+        assert_eq!(
+            output.undelivered,
+            Some(("injection_focus_changed", "Said, then more.".into()))
+        );
+        assert_eq!(output.text, "Typed already.");
+        assert_eq!(output.whole(), "Typed already. Said, then more.");
+    }
+
+    #[test]
     fn text_chunks_add_spacing_without_rewriting_previous_output() {
         assert_eq!(separator("", "Hello"), "");
         assert_eq!(separator("Hello", "world"), " ");
@@ -429,6 +454,9 @@ const HARD_LIMIT_FRAMES: usize = 144;
 const PRE_CONTEXT_FRAMES: usize = 8;
 // Let short cloud phrases include a little context and bound the request rate.
 const CLOUD_MIN_SEGMENT_FRAMES: usize = 30;
+// A provider can refuse a short phrase. Up to this length it waits for the next one and goes
+// again with it; a longer refused phrase means that the request itself is wrong.
+const HELD_LIMIT: usize = audio::SAMPLE_RATE as usize * 4;
 
 #[derive(Default, Clone)]
 struct Endpoint {
@@ -504,9 +532,31 @@ pub struct Output {
     pub text: String,
     pub before_profile: Option<String>,
     pub cpu_fallback: bool,
+    /// Why typing stopped before the speech did, and what was said since. The
+    /// window or the field changed: nothing may be typed there, but the words
+    /// must not be lost either.
+    pub undelivered: Option<(&'static str, String)>,
+    /// What went wrong without stopping the dictation: a phrase was left without AI cleanup, or the
+    /// provider refused the last one. Shown once, after the text is in place.
+    pub notice: Option<&'static str>,
 }
 
 impl Output {
+    /// Everything that was said, typed or not.
+    pub fn whole(&self) -> String {
+        let rest = self.undelivered.as_ref().map_or("", |(_, rest)| rest);
+        format!("{}{}{rest}", self.text, if rest.is_empty() { "" } else { separator(&self.text, rest) })
+    }
+
+    // Once a phrase is missing from the field, later ones stay out of it too.
+    fn set_aside(&mut self, code: &'static str, text: &str) {
+        let (_, rest) = self.undelivered.get_or_insert((code, String::new()));
+        if !text.is_empty() {
+            rest.push_str(separator(rest, text));
+            rest.push_str(text);
+        }
+    }
+
     // Allocate a second draft only from the first changed chunk onwards.
     fn apply_profile(&mut self, text: String, profile: super::profile::Profile, settings: &Settings) -> String {
         let edit = profile.correct(&text, settings);
@@ -522,6 +572,8 @@ impl Output {
 }
 
 type Result<T> = std::result::Result<T, &'static str>;
+
+const FRONT_RETURNS: Duration = Duration::from_millis(700);
 
 pub struct LiveTyping {
     final_audio: mpsc::Sender<Vec<f32>>,
@@ -581,6 +633,7 @@ impl LiveTyping {
             }
             let mut output = writer.join().map_err(|_| "recognition_failed")??;
             output.cpu_fallback = session.output.cpu_fallback;
+            output.notice = session.output.notice.or(output.notice);
             Ok(output)
         });
         Self {
@@ -602,7 +655,7 @@ struct Typing {
     target: Option<usize>,
     output: Output,
     phrases: Phrases,
-    warned: bool,
+    held: Vec<f32>,
 }
 
 // Only acoustic state is shared with captions. No editor, injection target or transcript.
@@ -633,7 +686,7 @@ impl Typing {
             target,
             output: Output::default(),
             phrases,
-            warned: false,
+            held: Vec::new(),
         }
     }
 
@@ -725,7 +778,7 @@ impl Phrases {
                 // A quiet stream must reach voice detection before phrase-level gain.
                 // Keep the original samples and let recent peaks decay across frames.
                 let peak = frame.iter().fold(0.0f32, |p, x| p.max(x.abs()));
-                self.playback_peak = (self.playback_peak * 0.98).max(peak);
+                self.playback_peak = (self.playback_peak * 0.94).max(peak);
                 if (1e-5..0.03).contains(&self.playback_peak) {
                     let gain = 0.03 / self.playback_peak;
                     for (dst, sample) in scaled.iter_mut().zip(frame) {
@@ -812,7 +865,11 @@ impl Typing {
                     {
                         self.feed(chunk, emit)?;
                     }
-                    return self.flush(emit);
+                    self.flush(emit)?;
+                    if !self.held.is_empty() {
+                        self.output.notice = Some("request_rejected");
+                    }
+                    return Ok(());
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Err("cancelled"),
                 Err(mpsc::RecvTimeoutError::Timeout) => {
@@ -827,25 +884,28 @@ impl Typing {
     fn recognize(
         &mut self,
         core: &Core,
-        mut audio: Vec<f32>,
+        audio: Vec<f32>,
         send: &mpsc::SyncSender<String>,
     ) -> Result<()> {
-        if self.target.is_none() || inject::foreground() != self.target {
-            return Err("injection_focus_changed");
-        }
+        let said = join_held(&mut self.held, audio);
+        let mut audio = said.clone();
         audio::gain(&mut audio, &self.settings.gain);
         let transcript = if self.settings.engine == Engine::Openrouter {
-            core.engines
+            let result = core.engines
                 .cloud
                 .finalize_while(&audio, &self.settings, || {
                     if self.cancelled.load(Ordering::Acquire) {
                         Err("cancelled")
-                    } else if inject::foreground() != self.target {
-                        Err("injection_focus_changed")
                     } else {
                         Ok(())
                     }
-                })?
+                });
+            if result == Err("request_rejected") && said.len() < HELD_LIMIT {
+                core.log("request_rejected", None);
+                self.held = said;
+                return Ok(());
+            }
+            result?
         } else {
             let transcript = core.engines.finalize_with_progress(
                 &audio,
@@ -859,9 +919,6 @@ impl Typing {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
         }
-        if inject::foreground() != self.target {
-            return Err("injection_focus_changed");
-        }
         if !transcript.trim().is_empty() {
             send.send(transcript).map_err(|_| "cancelled")?;
         }
@@ -871,9 +928,6 @@ impl Typing {
     fn write_transcript(&mut self, core: &Core, transcript: String, destination: &super::destination::Destination, profile: super::profile::Profile) -> Result<()> {
         if self.cancelled.load(Ordering::Acquire) {
             return Err("cancelled");
-        }
-        if self.target.is_none() || inject::foreground() != self.target {
-            return Err("injection_focus_changed");
         }
         let continuation = self
             .output
@@ -888,22 +942,55 @@ impl Typing {
             &self.cancelled,
             continuation,
         );
-        if let Some(code) = failure.filter(|_| !self.warned) {
-            self.warned = true;
-            core.notify("error", code);
-        }
+        self.output.notice = self.output.notice.or(failure);
         let cancelled = Arc::clone(&self.cancelled);
+        if self.output.undelivered.is_some() {
+            self.output.set_aside("", &text);
+            return Ok(());
+        }
         let text = self.output.apply_profile(text, profile, &self.settings);
+        match self.deliver(core, &text, destination, &cancelled) {
+            Err(code) if code != "cancelled" && !self.cancelled.load(Ordering::Acquire) => {
+                self.output.set_aside(code, &text);
+                core.log_undelivered(code);
+                #[cfg(windows)]
+                if let Some(reason) = destination.refusal() {
+                    core.log(reason, None);
+                }
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
+    fn deliver(
+        &mut self,
+        core: &Core,
+        text: &str,
+        destination: &super::destination::Destination,
+        cancelled: &AtomicBool,
+    ) -> Result<()> {
+        // A tooltip, a hung window or Alt+Tab there and back takes the front for a moment.
+        let since = std::time::Instant::now();
+        while self.target.is_some() && inject::foreground() != self.target {
+            if cancelled.load(Ordering::Acquire) {
+                return Err("cancelled");
+            }
+            if since.elapsed() > FRONT_RETURNS {
+                return Err("injection_focus_changed");
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
         // Each phrase is pasted whole (the clipboard comes back after): typing it as Unicode
         // key events garbles text in some editors, e.g. Windows 11 Notepad repeats one letter.
         let owner = core.clipboard_owner()?;
         #[cfg(windows)]
         if !text.is_empty() {
-            if let Some(hint) = core.spelling_hint(destination, &self.settings, &text, self.output.text.is_empty()) {
-                let sep = separator(&self.output.text, &text);
+            if let Some(hint) = core.spelling_hint(destination, &self.settings, text, self.output.text.is_empty()) {
+                let sep = separator(&self.output.text, text);
                 let original = format!("{sep}{text}");
                 let corrected = format!("{sep}{}", hint.text);
-                let applied = destination.paste(owner, &original, false, &cancelled, Some(&corrected),
+                let applied = destination.paste(owner, &original, false, cancelled, Some(&corrected),
                     || core.hint_valid(destination, &self.settings, &hint))?;
                 if applied {
                     if hint.draft.is_none() {
@@ -919,8 +1006,8 @@ impl Typing {
                 return Ok(());
             }
         }
-        self.append(&text, |chunk| {
-            destination.paste(owner, chunk, false, &cancelled,
+        self.append(text, |chunk| {
+            destination.paste(owner, chunk, false, cancelled,
                 #[cfg(windows)] None,
                 #[cfg(windows)] || true).map(|_| ())
         })
@@ -937,6 +1024,12 @@ impl Typing {
         }
         Ok(())
     }
+}
+
+fn join_held(held: &mut Vec<f32>, audio: Vec<f32>) -> Vec<f32> {
+    let mut said = std::mem::take(held);
+    said.extend(audio);
+    said
 }
 
 /// Settings for the live draft: the same recognition; AI cleanup per phrase only in the cloud.

@@ -5,8 +5,10 @@ import { studySpeaker } from "../captions/study.js";
 import { invoke, listen } from "../ipc.js";
 import { errorText, getLanguage, t } from "../i18n.js";
 import { h, iconButton } from "../dom.js";
+import { sound, warm } from "../sound.js";
 
 export function dictionaryPage(app) {
+  warm("ui");
   const chips = h("div.chips");
   const snips = h("div");
 
@@ -20,6 +22,7 @@ export function dictionaryPage(app) {
       const saved = await app.update((cur) => ({ dictionary: [...cur.dictionary.filter((x) => x.toLowerCase() !== term.toLowerCase()), term] }));
       if (!saved) return;
       termInput.value = "";
+      sound.pen();
       renderTerms();
     },
   }, termInput, h("button.btn", { type: "submit" }, t("add")));
@@ -38,6 +41,7 @@ export function dictionaryPage(app) {
       if (!saved) return;
       trigger.value = "";
       text.value = "";
+      sound.play("paper");
       renderSnips();
     },
   }, trigger, text, h("button.btn", { type: "submit" }, t("add")));
@@ -45,9 +49,9 @@ export function dictionaryPage(app) {
   function renderTerms() {
     const list = app.settings.dictionary;
     chips.replaceChildren(...(list.length
-      ? list.map((term) => h("span.chip", null, term,
+      ? list.map((term) => h("span.chip", null, h("span", null, term),
           iconButton("x", t("delete") + " " + term, async () => {
-            await app.update((cur) => ({ dictionary: cur.dictionary.filter((x) => x !== term) }));
+            if (await app.update((cur) => ({ dictionary: cur.dictionary.filter((x) => x !== term) }))) sound.play("discard");
             renderTerms();
           })))
       : [h("p.hint", null, t("dict_empty"))]));
@@ -60,7 +64,7 @@ export function dictionaryPage(app) {
           h("span.snip-trigger", null, s.trigger),
           h("span.snip-text", null, s.text),
           iconButton("trash", t("delete"), async () => {
-            await app.update((cur) => ({ snippets: cur.snippets.filter((x) => x.trigger !== s.trigger) }));
+            if (await app.update((cur) => ({ snippets: cur.snippets.filter((x) => x.trigger !== s.trigger) }))) sound.play("discard");
             renderSnips();
           }, ".danger"))))
       : h("p.hint.spaced", null, t("snip_empty")));
@@ -144,16 +148,16 @@ export function dictionaryPage(app) {
   const subscription = navigator.platform.startsWith("Mac") ? null : listen("study_changed",refresh);
   subscription?.then(refresh);
 
-  const el = h("div.page", null,
+  const el = h("div.page.dictionary", null,
     h("div.page-head", null, h("h1", null, t("nav_dictionary"))),
     vocabulary,
     h("div.split", null,
-      h("section.box.panel", null,
-        h("div.panel-head", null, h("h2", null, t("dict_title")), h("p.hint", null, t("dict_hint"))),
-        termForm, chips),
-      h("section.box.panel", null,
+      h("section.panel.term-book", null,
+        h("div.panel-head", null, h("h2", null, t("dict_terms")), h("p.hint", null, t("dict_hint"))),
+        h("div.panel-body", null, termForm, chips)),
+      h("section.panel.snippet-pad", null,
         h("div.panel-head", null, h("h2", null, t("snip_title")), h("p.hint", null, t("snip_hint"))),
-        snipForm, snips)),
+        h("div.panel-body", null, snipForm, snips))),
     correctionsPanel(app));
 
   return { el, dispose() { generation++; practice?.close(); speaker.stop(); subscription?.then(off => off()); } };

@@ -79,6 +79,29 @@
   }
 }
 
+/* Slate is limited to the main window. The floating tools share the controls,
+   but keep their own palettes. color-scheme above follows the selected theme. */
+@supports (color: light-dark(black, white)) {
+  :root.voice-app[data-theme] {
+    --bg: light-dark(#eff2f6, #101216);
+    --surface: light-dark(#fff, #191c21);
+    --surface-2: light-dark(#f4f6f9, #23272e);
+    --border: light-dark(#dce1e8, #333840);
+    --text: light-dark(#192131, #f3f5fa);
+    --muted: light-dark(#586472, #adb5c2);
+    --hover: light-dark(#e8ecf1, #2b3038);
+    --accent: light-dark(#215cc7, #94baff);
+    --accent-soft: light-dark(#eaf2ff, #1b2c49);
+    --on-accent: light-dark(#fff, #0b1c36);
+    --track: light-dark(#acb7c5, #56616e);
+  }
+}
+:root.voice-app[data-theme] {
+  --radius-sm: 8px;
+  --control: 36px;
+  --shadow: 0 2px 6px rgb(0 0 0 / 5%);
+}
+
 * { box-sizing: border-box; }
 
 body {

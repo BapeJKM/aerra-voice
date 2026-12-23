@@ -47,6 +47,8 @@ Use `-SignedUpdates` with `AERRA_VOICE_UPDATE_URL`, `AERRA_VOICE_UPDATE_PUBKEY` 
 `TAURI_SIGNING_PRIVATE_KEY` in the build environment for updater-enabled artifacts.
 The installer and update manifest must then be published at the configured HTTPS endpoint.
 
+`msix/pack.ps1` turns the same build into a Microsoft Store package, see `msix/README.md`.
+
 The ignored test in `tests/local_recognition.rs` exercises both installed local models and
 the fallback path. Set `AERRA_SMOKE_ROOT` to an isolated settings directory containing
 `models/large-v3-turbo` and `models/parakeet-v3`, `AERRA_SMOKE_PCM` to 16 kHz mono

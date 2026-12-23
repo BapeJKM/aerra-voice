@@ -9,27 +9,26 @@
 </head>
 <body>
   <div id="pill" class="pill" data-state="hidden" role="status" aria-live="polite">
-    <button id="lock" class="pill-btn lock" type="button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5.5" y="10.5" width="13" height="9.5" rx="2.2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/></svg>
-    </button>
+    <button id="lock" class="pill-btn pk lock" type="button"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3"/></svg></span></button>
     <div class="signal" aria-hidden="true">
       <div id="bars" class="bars"></div>
       <span id="lock-hint"></span>
     </div>
-    <button id="stop" class="pill-btn stop" type="button">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.2"/></svg>
-    </button>
-    <div class="thinking" aria-hidden="true"><i></i><i></i><i></i></div>
+    <button id="stop" class="pill-btn pk stop" type="button"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 7h10v10H7z"/></svg></span></button>
+    <div class="thinking" aria-hidden="true"><i class="pk"><span></span></i><i class="pk"><span></span></i><i class="pk"><span></span></i></div>
     <span id="long-text" class="long-text" aria-hidden="true"></span>
     <span id="long-time" class="long-time" aria-hidden="true"></span>
-    <span class="long-track" aria-hidden="true"><i id="long-bar"></i></span>
+    <span id="long-track" class="long-track" aria-hidden="true"></span>
     <div class="translating" aria-hidden="true">
-      <svg class="tr-icon" viewBox="0 0 24 24"><path d="M4 5.5h9M8.5 3.5v2M6 5.5c.6 3 2.6 5.4 5.5 6.6M11 5.5c-.7 3.4-3 6-6.5 7.2"/><path d="M12.5 20.5l3.8-9h.4l3.8 9M13.9 17.4h5.2"/></svg>
-      <span class="tr-text"><span id="tr-word"></span><span class="tr-arrow">→</span><b id="tr-target"></b></span>
+      <div class="flip"><div>
+        <i class="pk"><span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5.5h9M8.5 3.5v2M6 5.5c.6 3 2.6 5.4 5.5 6.6M11 5.5c-.7 3.4-3 6-6.5 7.2M12.5 20.5l3.8-9h.4l3.8 9M13.9 17.4h5.2"/></svg></span></i>
+        <i class="pk blue"><span id="tr-target"></span></i>
+      </div></div>
+      <span id="tr-word"></span>
     </div>
-    <svg class="err" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5v5.5M12 16.2v.3"/></svg>
+    <i class="err pk" aria-hidden="true"><span id="err-mark"></span></i>
     <span id="err-text" class="err-text" aria-hidden="true"></span>
-    <span id="notice" class="notice" aria-hidden="true"></span>
+    <span class="notice" aria-hidden="true"><i class="pk blue"><span id="notice-target"></span></i><b id="notice-tone"></b></span>
     <span id="label" class="sr-only"></span>
   </div>
   <script type="module" src="js/pill.js"></script>

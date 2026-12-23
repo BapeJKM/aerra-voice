@@ -1,7 +1,12 @@
 import { invoke, listen, keyLabel } from "../ipc.js";
 import { t } from "../i18n.js";
-import { h, keycaps, segmented } from "../dom.js";
+import { h, icon, keycaps, segmented } from "../dom.js";
 import { keyId } from "../hotkey-notice.js";
+import { keyboard } from "../keyboard.js";
+import { look } from "../look.js";
+import { picker } from "../picker.js";
+import { modelPicker, routerId } from "../translate-models.js";
+import { KEYBOARDS, sound, warm } from "../sound.js";
 
 const translationActions = [
   ["quick_keys", "tr_key_quick"],
@@ -9,6 +14,8 @@ const translationActions = [
   ["show_keys", "tr_key_show"],
   ["next_keys", "tr_key_next"],
   ["dictate_hotkey", "tr_key_dictate"],
+  // Captions exist only on Windows.
+  ...(navigator.userAgent.includes("Windows") ? [["caption_keys", "tr_key_captions"]] : []),
 ];
 
 function keysFor(settings, field) {
@@ -46,9 +53,23 @@ function row(title, hint, ...controls) {
     h("div.row-control", null, controls));
 }
 
+/** What an action does: our two starters explain themselves, an own action shows its instruction. */
+function actionHint(prompt, model) {
+  if (prompt.model) return actionHint({ ...prompt, model:null }, prompt.model) + " " + t("action_own_model", { v:modelName(prompt.model) });
+  if (prompt.instruction.startsWith("Write a ready-to-use Markdown prompt")) {
+    // OpenWhispr models are trained to repeat the text without the noise (measured 2026-12-22).
+    return model.startsWith("edit-ow-") ? t("action_prompt_model", { v:modelName(model) }) : t("action_prompt_hint");
+  }
+  if (prompt.instruction.startsWith("Remove filler, false starts")) return t("action_clean_hint");
+  const text = prompt.instruction.trim().replace(/\s+/g, " ");
+  return text.length > 140 ? text.slice(0, 139).trimEnd() + "…" : text;
+}
+
+const modelName = (id) => id.startsWith("edit-") ? t("model_" + id.replaceAll("-", "_")) : id.replace(/^~/, "");
+
 function modeRow(title, current, save) {
   const options = ["ptt", "toggle"].map(value => ({value, label:t("hotkey_" + value)}));
-  return row(title, null, segmented(options, current, save, title));
+  return row(title, t("hotkey_mode_hint"), segmented(options, current, save, title));
 }
 
 export function hotkeysPage(app) {
@@ -56,10 +77,41 @@ export function hotkeysPage(app) {
   const dictation = h("div.box");
   const translation = h("div.box");
   const prompts = h("div.box.prompt-list");
-  const group = (title, box) => h("section.section", null, h("h2", null, title), box);
+  warm("keyboard");
+  const board = keyboard();
+  const groups = [[t("dictation_group"), dictation], [t("s_translate"), translation],
+    ...(navigator.userAgent.includes("Windows") ? [[t("prompt_group"), prompts]] : [])]
+    .map(([title, box]) => ({ title, el: h("section.section", { "aria-label": title }, box) }));
+  let selected = 0;
+  let active = null; // the row whose shortcut is lit
+  function light(row) {
+    const field = row?.querySelector("[data-binding]")?.dataset.binding;
+    if (row && field === undefined) return;
+    active?.classList.remove("illuminated");
+    active = row;
+    const keys = row ? keysFor(app.settings, /^\d+$/.test(field) ? Number(field) : field) : null;
+    active?.classList.toggle("illuminated", Boolean(keys?.length));
+    board.show(keys || []);
+  }
+  function open(index) {
+    selected = Number(index);
+    groups.forEach((group, i) => { group.el.hidden = i !== selected; });
+    light(groups[selected].el.querySelector(".keys")?.closest(".row"));
+  }
+  const tabs = segmented(groups.map(({ title }, i) => ({ value: String(i), label: title })), "0", open, t("nav_hotkeys"));
+  const switches = picker({ label: t("key_switches"), value: look.get("keyboard"),
+    options: Object.entries(KEYBOARDS).map(([value, label]) => ({ value, label })),
+    onChange: (value) => { look.set("keyboard", value); sound.sample(); } });
+  for (const { el: group } of groups) {
+    group.addEventListener("pointermove", (e) => {
+      const row = e.target.closest(".row");
+      if (row && row !== active) light(row);
+    });
+    group.addEventListener("focusin", (e) => light(e.target.closest(".row") || active));
+  }
   const el = h("div.page.hotkeys", null,
     h("div.page-head", null, h("h1", null, t("nav_hotkeys"))),
-    group(t("dictation_group"), dictation), group(t("s_translate"), translation), navigator.userAgent.includes("Windows") && group(t("prompt_group"), prompts));
+    board.el, h("div.filter-row", null, tabs, h("div.switch-choice", null, switches.el)), groups.map((group) => group.el));
 
   function assign(field, keys) {
     return app.update(s => {
@@ -95,7 +147,13 @@ export function hotkeysPage(app) {
     }, text);
     const change = button(t(keys ? (typeof field === "number" ? "action_keys" : "hotkey_change") : "assign_key"), () => edit(field, title));
     change.dataset.binding = field;
-    return row(title, hint, keys ? keycaps(keys.map(keyLabel).join(" + ")) : h("span.muted", null, t("tr_off")),
+    // An assigned shortcut is its own button: the keys and a pencil.
+    if (keys) {
+      change.title = change.getAttribute("aria-label");
+      change.classList.add("assigned");
+      change.replaceChildren(keycaps(keys.map(keyLabel).join(" + ")), icon("edit"));
+    }
+    return row(title, hint, keys ? null : h("span.muted", null, t("tr_off")),
       change, optional && keys ? button(t("tr_turn_off"), () => assign(field, null)) : null);
   }
 
@@ -106,6 +164,20 @@ export function hotkeysPage(app) {
     const name = h("input.input", {value:item?.name ?? "", maxlength:60, placeholder:t("action_name"), "aria-label":t("action_name")});
     const instruction = h("textarea.input", {value:item?.instruction ?? "", maxlength:3000,
       placeholder:t("action_instruction"), "aria-label":t("action_instruction")});
+    const ai = app.settings.ai_cleanup;
+    let own = item?.model ?? "", local = own.startsWith("edit-") ? [{id:own, installed:true}] : [];
+    const note = h("div.row-hint");
+    const model = modelPicker({ label:t("action_model"), value:own, valid:routerId, command:"list_cleanup_models",
+      map:m => ({value:m.id, label:m.name}),
+      head:() => [{value:"", label:t("action_model_same"), hint:modelName(ai.local_model || ai.model)},
+        ...(local.length ? [{heading:t("engine_local")}, ...local.map(m => ({value:m.id, label:modelName(m.id),
+          disabled:!m.installed && m.id !== own, hint:m.installed ? null : t("tr_local_missing")}))] : []),
+        {heading:"OpenRouter"}],
+      onChange:id => { own = id; describe(); } });
+    const describe = () => { note.textContent = (own ? !own.startsWith("edit-") : !ai.local_model) ? t("action_model_cloud") : t("action_model_local"); };
+    describe();
+    model.load();
+    invoke("list_models", {editing:true, preview:true}).then(list => { local = list; model.refresh(); }).catch(() => {});
     const cancel = h("button.btn", {onclick:()=>dialog.close()}, t("cancel"));
     const save = h("button.btn.primary", {onclick:()=>commit(false)}, t("save"));
     const remove = item && h("button.btn", {onclick:() => {
@@ -119,7 +191,7 @@ export function hotkeysPage(app) {
       if (remove) remove.disabled = true;
       const next = [...current];
       if (deleting) next.splice(index, 1);
-      else next[index] = {name:name.value.trim(),instruction:instruction.value.trim(),keys:item?.keys ?? null};
+      else next[index] = {name:name.value.trim(),instruction:instruction.value.trim(),keys:item?.keys ?? null, ...(own ? {model:own} : {})};
       if (await app.update({translate:{prompts:next}})) dialog.close();
       else { validate(); if (remove) remove.disabled = false; }
     }
@@ -127,6 +199,7 @@ export function hotkeysPage(app) {
     dialog.onclose = () => dialog.remove();
     lifetime.signal.addEventListener("abort", () => dialog.close(), {once:true});
     dialog.append(h("h1", null, t("prompt_group")), h("p", null, t("action_help")), name, instruction,
+      h("div.row", null, h("div.row-label", null, h("div.row-title", null, t("action_model")), note), h("div.row-control", null, model.el)),
       h("div.setup-actions", null, remove, cancel, save));
     document.body.append(dialog);
     validate();
@@ -135,7 +208,7 @@ export function hotkeysPage(app) {
 
   function render() {
     const {hotkey, translate} = app.settings;
-    const hint = [t("home_cancel"), prefixWarning(hotkey.keys)].filter(Boolean).join(" ");
+    const hint = [t("hotkey_key_hint"), t("home_cancel"), prefixWarning(hotkey.keys)].filter(Boolean).join(" ");
     dictation.replaceChildren(
       binding("dictation", "hotkey_key", hint),
       modeRow(t("hotkey_mode"), hotkey.mode, mode => app.update({hotkey:{mode}})),
@@ -145,21 +218,27 @@ export function hotkeysPage(app) {
       mode => app.update({translate:{dictate_hotkey:{mode}}})));
     translation.replaceChildren(...rows);
     const list = translate.prompts ?? [];
-    const provider = app.settings.ai_cleanup.local_model ? t("engine_local") : "OpenRouter";
+    const ai = app.settings.ai_cleanup, model = ai.local_model || ai.model;
+    const provider = (ai.local_model ? "" : "OpenRouter · ") + modelName(model);
     prompts.replaceChildren(row(t("action_source", {v:provider}), t("action_hint"),
       h("button.btn.small", {disabled:list.length >= 32, onclick:()=>editPrompt(list.length)}, t("action_add"))),
       ...list.map((p,i) => {
-        const entry = binding(i, p.name, null, true);
+        const entry = binding(i, p.name, actionHint(p, model), true);
         entry.querySelector(".row-control").append(h("button.btn.small", {
           "aria-label":t("prompt_edit")+" · "+p.name, onclick:()=>editPrompt(i),
         }, t("action_edit")));
         return entry;
       }));
+    // The rows are new: light the same shortcut again, or the first one of the group.
+    const field = active?.querySelector("[data-binding]")?.dataset.binding;
+    const again = field !== undefined && groups[selected].el.querySelector(`[data-binding="${field}"]`);
+    if (again) light(again.closest(".row"));
+    else open(selected);
   }
 
   render();
   const off = app.on(kind => { if (kind === "settings") render(); });
-  return {el, dispose() { off(); lifetime.abort(); }};
+  return {el, dispose() { off(); board.dispose(); switches.close(); lifetime.abort(); }};
 }
 
 function prefixWarning(keys) {

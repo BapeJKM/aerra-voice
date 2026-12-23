@@ -2,7 +2,7 @@
 // A single word previews its meanings. The button opens the full entry. IPA is shown for the
 // English side of the translation. Entries come from a model: they are rendered as plain text only.
 
-import { h, iconButton } from "./dom.js";
+import { h, icon } from "./dom.js";
 import { t, errorText } from "./i18n.js";
 
 const ENGLISH = ["English (US)", "English (UK)"];
@@ -74,6 +74,22 @@ export function ipaLabel(ipa) {
 }
 
 /**
+ * The entry of a single translated word, short: parts of speech, meanings, one example each.
+ * use(value) puts a meaning into the translation, open(event) shows the full entry.
+ */
+export function wordEntry(entry, { use, open }) {
+  const parts = entry.entries.slice(0, 3).map((part) => {
+    const senses = part.senses ?? [];
+    const example = senses.flatMap((s) => s.examples ?? [])[0];
+    return h("div", null, part.pos && h("b", null, part.pos),
+      h("div.meanings", null, [...new Set(senses.flatMap((s) => s.translations ?? []))].slice(0, 6).map((value) =>
+        h("button", { type: "button", dir: "auto", title: t("quick_use"), onclick: () => use(value) }, value))),
+      example && h("p", null, h("span", { dir: "auto" }, example.source), " ", h("span", { dir: "auto" }, example.target)));
+  });
+  return h("div.word-entry", null, parts, h("button.link-btn", { type: "button", onclick: open }, t("quick_full_entry")));
+}
+
+/**
  * The dictionary panel. lookup(req) shows one entry at a time; a newer lookup wins, answers are kept
  * in memory, so the same term again is instant and free. speakButton(text, language) returns a
  * speaker button from the window's player.
@@ -95,13 +111,13 @@ export function dictionaryPanel({ invoke, speakButton, onClose }) {
   }
   let shown = null;
   let call = 0;
-  const term = h("span.quick-dict-term");
-  const closeBtn = iconButton("x", t("dict_close"), () => onClose());
+  const term = h("h2.quick-page-title");
+  const closeBtn = h("button.key.back", { type: "button", onclick: () => onClose() }, icon("arrow"));
   const excerpt = h("p.quick-dict-context");
   const body = h("div", { "aria-live": "polite" });
   const scroll = h("div.quick-dict-body", null, excerpt, body);
-  const el = h("section.quick-dict", { hidden: true, "aria-label": t("quick_dict") },
-    h("header.quick-dict-head", null, term, closeBtn), scroll);
+  const el = h("section.quick-dict.quick-page", { hidden: true, "aria-label": t("quick_dict") },
+    h("header.quick-page-head", { "data-tauri-drag-region": true }, closeBtn, term), scroll);
 
   function message(text, cls = "") {
     body.classList.remove("stale");
@@ -112,7 +128,7 @@ export function dictionaryPanel({ invoke, speakButton, onClose }) {
     body.classList.remove("stale");
     const word = entry.headword || req.term;
     term.textContent = `${word} · ${req.target}`;
-    if (!entry.entries?.length) return message(t("dict_empty"));
+    if (!entry.entries?.length) return message(t("dict_none"));
     const termLanguage = req.source !== "auto" ? req.source : null;
     body.replaceChildren(...entry.entries.map((part) => {
       const head = h("div.quick-dict-headword", null, h("span.quick-dict-word", null, word),
@@ -138,7 +154,7 @@ export function dictionaryPanel({ invoke, speakButton, onClose }) {
     excerpt.replaceChildren(before, h("mark", null, req.term), after);
     const key = JSON.stringify(req);
     el.hidden = false;
-    closeBtn.title = t("dict_close");
+    closeBtn.title = t("cc_back") + " (Esc)";
     closeBtn.setAttribute("aria-label", closeBtn.title);
     if (key === shown) return;
     shown = key;
@@ -164,7 +180,7 @@ export function dictionaryPanel({ invoke, speakButton, onClose }) {
     el.hidden = true;
   }
 
-  return { el, lookup, entryFor, close, forget() { cache.clear(); body.replaceChildren(); term.textContent = excerpt.textContent = ""; }, get open() { return !el.hidden; } };
+  return { el, lookup, entryFor, close, focus() { closeBtn.focus({ preventScroll: true }); }, forget() { cache.clear(); body.replaceChildren(); term.textContent = excerpt.textContent = ""; }, get open() { return !el.hidden; } };
 }
 
 /** IPA for the latest text only, with a small cache; onState gets the label or null. */

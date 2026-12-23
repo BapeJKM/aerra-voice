@@ -1,4 +1,4 @@
-import { h, icon } from "../dom.js";
+import { h } from "../dom.js";
 import { t, getLanguage } from "../i18n.js";
 import { invoke } from "../ipc.js";
 import { actionOf } from "./list.js";
@@ -31,11 +31,12 @@ export function summarize(history, today) {
 }
 
 export function usagePage(app) {
-  const el=h("div.page.usage");
+  const content = h("div.usage-content");
+  const el = h("div.page.usage", null, h("div.page-head", null, h("h1", null, t("nav_usage"))), content);
   const locale=getLanguage();
   const fmt=(n)=>n==null?"·":n.toLocaleString(locale);
-  const card=(title,value,detail,svg)=>h("section.metric",null,
-    h("div.metric-label",null,icon(svg),t(title)),h("strong",null,value),detail?h("small",null,detail):null);
+  const metric = (title, value, detail) => h("div.metric", null,
+    h("div.metric-label", null, t(title)), h("strong", null, value), detail ? h("small", null, detail) : null);
   const date = new Intl.DateTimeFormat(locale, {timeZone:"UTC"});
   const weekday = new Intl.DateTimeFormat(locale, {weekday:"short", timeZone:"UTC"});
   const month = new Intl.DateTimeFormat(locale, {month:"short", timeZone:"UTC"});
@@ -64,21 +65,24 @@ export function usagePage(app) {
       const title=date.format(d)+" · "+t("usage_words")+" "+fmt(words);
       grid.append(h("i",{title, "aria-label":title, "data-level":level,style:place(row,col)}));
     }
-    el.replaceChildren(h("div.page-head",null,h("h1",null,t("nav_usage"))),
-      h("div.metrics",null,
-        card("usage_words",fmt(data.words),null,"mic"),
-        card("usage_saved",data.saved===null?"·":t("setup_mins",{m:data.saved}),t("usage_baseline"),"history"),
-        card("usage_speed",fmt(data.speed),t("usage_timed",{n:data.timed}),"usage"),
-        card("usage_count",fmt(data.count),null,"history"),
-        card("usage_streak",fmt(data.streak),t("usage_longest",{n:data.longest}),"calendar")),
-      h("h2.usage-section",null,t("usage_translation")),
-      h("div.metrics",null,
-        card("usage_translations",fmt(data.translations.count),
-          ["translate","show","quick","voice_translation"].map(a=>t("act_"+a)+" "+fmt(data.translations.by[a]||0)).join(" · "),"swap"),
-        card("usage_words_translated",fmt(data.translations.words),null,"swap")),
-      h("section.activity",null,h("h2",null,t("usage_activity")),grid,
-      h("div.legend",null,t("usage_less"),[0,1,2,3,4].map(level=>h("i",{"data-level":level})),t("usage_more"))),
-      h("p.usage-hint",null,t("usage_hint")));
+    const counts = data.translations;
+    content.replaceChildren(
+      h("section.metrics", null,
+        metric("usage_words", fmt(data.words)),
+        metric("usage_saved", data.saved === null ? "·" : t("setup_mins", { m: data.saved }), t("usage_baseline")),
+        metric("usage_speed", fmt(data.speed), t("usage_timed", { n: data.timed })),
+        metric("usage_count", fmt(data.count)),
+        metric("usage_streak", fmt(data.streak), t("usage_longest", { n: data.longest }))),
+      h("section.activity", null, h("h2", null, t("usage_activity")), grid,
+        h("div.legend", null, t("usage_less"), [0,1,2,3,4].map(level => h("i", { "data-level": level })), t("usage_more"))),
+      h("section.translation-summary", null,
+        h("h2", null, t("usage_translation")),
+        h("div.translation-metrics", null,
+          metric("usage_translations", fmt(counts.count)),
+          metric("usage_words_translated", fmt(counts.words)),
+          h("dl.breakdown", null, ["translate", "show", "quick", "voice_translation"].map(action =>
+            h("div", null, h("dt", null, t("act_" + action)), h("dd", null, fmt(counts.by[action] || 0))))))),
+      h("p.usage-hint", null, t("usage_hint")));
   }
   render().catch(app.toastError);
   const dispose=app.on(kind=>{if(kind==="dictation")render().catch(app.toastError);});

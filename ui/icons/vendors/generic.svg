@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 58 58" fill="none">
+  <defs>
+    <linearGradient id="frame" x1="0" x2="1" y1="0" y2="1">
+      <stop stop-color="#f8fcff"/><stop offset=".35" stop-color="#99adca"/>
+      <stop offset=".6" stop-color="#576681"/><stop offset=".8" stop-color="#d5dded"/><stop offset="1" stop-color="#58677e"/>
+    </linearGradient>
+    <linearGradient id="die" x1=".15" x2=".8" y1="0" y2="1">
+      <stop stop-color="#7085a8"/><stop offset=".46" stop-color="#3d4c6b"/><stop offset="1" stop-color="#16233b"/>
+    </linearGradient>
+    <path id="pins" stroke="url(#frame)" stroke-width="2.8" d="M14 4V13M19 4V13M24 4V13M29 4V13M34 4V13M39 4V13M44 4V13"/>
+  </defs>
+  <use href="#pins"/><use href="#pins" transform="rotate(90 29 29)"/>
+  <use href="#pins" transform="rotate(180 29 29)"/><use href="#pins" transform="rotate(270 29 29)"/>
+  <rect x="8" y="8" width="42" height="42" rx="8" fill="#23314a" stroke="url(#frame)"/>
+  <rect x="11.5" y="11.5" width="35" height="35" rx="5.5" fill="url(#die)" stroke="url(#frame)" stroke-width="2"/>
+  <path d="M17 33L21.6 24.7Q23.8 20.7 26.4 25.2L31 33Q33.5 37 36 32.5L40.5 24.5" stroke="#bfdcff" stroke-width="3.3" stroke-linecap="round"/>
+</svg>

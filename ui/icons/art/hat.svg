@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 52">
+  <defs>
+    <linearGradient id="r" x1=".1" y1=".9" x2=".75" y2=".1"><stop stop-color="#a8142a"/><stop offset=".5" stop-color="#d9263a"/><stop offset="1" stop-color="#f4524f"/></linearGradient>
+    <linearGradient id="f" x1=".3" y1="0" x2=".5" y2="1"><stop stop-color="#fff"/><stop offset=".55" stop-color="#f2f7ff"/><stop offset="1" stop-color="#c3d5f0"/></linearGradient>
+    <radialGradient id="p" cx=".4" cy=".32" r=".75"><stop stop-color="#fff"/><stop offset=".6" stop-color="#eef4ff"/><stop offset="1" stop-color="#bacdea"/></radialGradient>
+  </defs>
+  <path fill="url(#r)" d="M20 33C19 21 24 8 35 4.500 45 2 54 9 56 19.500L20 33Z"/>
+  <path fill="url(#r)" d="M36 4.200C25 2 13 8 8.500 24.500 8 27.500 12.500 29 14.500 26 18 20 22 17.500 27 17.500 32 14 36 9 36 4.200Z"/>
+  <path fill="#8f0f22" opacity=".55" d="M27 17.500C31.500 14.500 35.500 10 36 4.200 39.500 9.500 36 17 27.500 21.500 23.500 23.500 20.500 27 19.600 31 19.500 25.500 22 20.500 27 17.500Z"/>
+  <path fill="#ff8b80" opacity=".7" d="M41 6.500C46.500 7.800 50.500 11.500 52 16.500 48.500 12.500 45 9.500 41 6.500Z"/>
+  <path fill="url(#f)" stroke="#8fa6c8" stroke-opacity=".55" stroke-width="1" d="M17.500 41.500C13.500 41 12.500 36 15.500 33.500 15.500 30 19.500 28.500 22 30 23.500 26.800 27.500 26.300 29.500 28 31 24.500 35 23.800 37 25.300 38.500 22 42.500 21.300 44.500 22.800 46 19.500 50 18.500 52 20 55.500 17.500 60 20 59.500 24 62 27 60 31.500 56 31.300 54.500 34.500 50.500 35 48.500 33.500 47 36.800 43 37.300 41 35.800 39.500 39 35.500 39.500 33.500 38 32 41.200 28 41.700 26 40.200 24 43.300 19.500 43.800 17.500 41.500Z"/>
+  <circle fill="url(#p)" stroke="#8fa6c8" stroke-opacity=".55" cx="10" cy="28.500" r="7.200"/>
+</svg>

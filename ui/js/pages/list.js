@@ -4,6 +4,7 @@ import { rememberButton } from "./corrections.js";
 import { invoke } from "../ipc.js";
 import { t, tn, getLanguage } from "../i18n.js";
 import { h, iconButton, icon } from "../dom.js";
+import { sound } from "../sound.js";
 
 /** Filter tabs for Home and History: everything, or one kind of action. */
 export const FILTERS = {
@@ -34,25 +35,30 @@ function row(app, item, onDelete, clock) {
 
   const copyBtn = iconButton("copy", t("copy"), async () => {
     try { await invoke("copy_text", { text: item.text }); } catch (e) { app.toastError(e); return; }
+    sound.play("copy");
     copyBtn.replaceChildren(icon("check"));
     app.toast(t("copied"), "success");
     setTimeout(() => copyBtn.replaceChildren(icon("copy")), 1400);
-  });
+  }, ".copy-one");
 
   const translated = item.kind === "translation";
   const copySource = translated ? iconButton("copy", t("copy_original"), async () => {
     try { await invoke("copy_text", { text: item.source_text }); } catch (e) { app.toastError(e); return; }
+    sound.play("copy");
     app.toast(t("copied"), "success");
-  }, ".secondary-copy") : null;
+  }, ".copy-one.secondary-copy") : null;
   const direction = translated
     ? [item.detected, item.target].filter(Boolean).join(" → ") + (item.style ? " · " + t("tone_" + item.style) : "")
     : "";
   const action = actionOf(item);
 
+  const details = [direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ");
   return h("li.item" + (translated ? ".translated" : ""), null,
+    h("time", null, when),
+    icon(translated ? "swap" : "mic"),
     h("p.item-text", null, item.text),
     translated ? h("p.item-source", null, item.source_text) : null,
-    h("span.item-meta", null, [when, t("act_" + action), direction, item.paste_failed ? t("not_pasted") : tn("words", item.words)].filter(Boolean).join(" · ")),
+    h("span.item-meta", null, h("b", null, t("act_" + action)), " · " + details),
     h("div.item-actions", null,
       translated && item.source_text && item.target ? iconButton("arrow", t("history_open"), async () => {
         try { await invoke("reopen_translation", { id: item.id }); } catch (e) { app.toastError(e); }
@@ -62,6 +68,7 @@ function row(app, item, onDelete, clock) {
       copySource,
       iconButton("trash", t("delete"), async () => {
         try { await invoke("delete_history_item", { id: item.id }); } catch (e) { app.toastError(e); return; }
+        sound.play("discard");
         onDelete?.();
       }, ".danger")));
 }

@@ -3,8 +3,12 @@
 //! Rules: docs/superpowers/specs/2026-12-13-translate-mode-design.md, "Classification rule".
 use crate::translate::Target;
 
-/// Longest text one keystroke may translate (protects against Ctrl+A grabbing a document).
+/// Longest text of one translation request, and of a text action with a local model.
 pub const MAX_CHARS: usize = 5000;
+/// Longest text of a text action with a cloud model: about twenty minutes of speech.
+pub const MAX_CLOUD_ACTION: usize = 20_000;
+/// One whole translation, the same limit as translate.aerra.io. It is sent in parts of MAX_CHARS.
+pub const MAX_TRANSLATION: usize = 50_000;
 
 /// What UI Automation says about the focused element.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,8 +69,18 @@ pub fn after_select_all(copied: Option<String>) -> Next {
     non_blank(copied).map_or(Next::AskToSelect, |text| Next::Use { text, from_field: true })
 }
 
-pub fn check_length(text: &str) -> Result<(), &'static str> {
-    if text.chars().count() > MAX_CHARS {
+/// Counted like the text field and the site do, in UTF-16 units.
+pub fn check_translation(text: &str) -> Result<(), &'static str> {
+    if text.encode_utf16().take(MAX_TRANSLATION + 1).count() > MAX_TRANSLATION {
+        Err("text_too_long")
+    } else {
+        Ok(())
+    }
+}
+
+/// The text of a text action, before anything is sent.
+pub fn check_action(text: &str, local: bool) -> Result<(), &'static str> {
+    if text.chars().count() > if local { MAX_CHARS } else { MAX_CLOUD_ACTION } {
         Err("translate_too_long")
     } else {
         Ok(())
@@ -246,8 +260,12 @@ mod tests {
 
     #[test]
     fn too_long_refused_before_network() {
-        assert_eq!(check_length(&"я".repeat(5001)), Err("translate_too_long"));
-        assert_eq!(check_length(&"я".repeat(5000)), Ok(()));
+        for (local, most) in [(true, 5000), (false, 20_000)] {
+            assert_eq!(check_action(&"я".repeat(most + 1), local), Err("translate_too_long"));
+            assert_eq!(check_action(&"я".repeat(most), local), Ok(()));
+        }
+        assert_eq!(check_translation(&"я".repeat(50_001)), Err("text_too_long"));
+        assert_eq!(check_translation(&"я".repeat(50_000)), Ok(()));
     }
 
     #[test]

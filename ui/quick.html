@@ -1,40 +1,55 @@
 <!doctype html>
-<html lang="ru">
+<html lang="ru" class="voice-app floating">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Aerra Voice quick translate</title>
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/translator.css" />
+  <link rel="stylesheet" href="css/windows.css" />
   <link rel="stylesheet" href="css/quick.css" />
 </head>
 <body>
   <section class="quick" role="dialog" aria-label="Translate">
     <header class="quick-head" data-tauri-drag-region>
-      <span id="grip" class="grip" data-tauri-drag-region>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="1.4"/><circle cx="15" cy="7" r="1.4"/><circle cx="9" cy="12" r="1.4"/><circle cx="15" cy="12" r="1.4"/><circle cx="9" cy="17" r="1.4"/><circle cx="15" cy="17" r="1.4"/></svg>
-      </span>
+      <button id="back" class="key back" type="button" hidden></button>
       <div id="langs" class="quick-langs"></div>
+      <span id="grip" class="quick-grip" data-tauri-drag-region></span>
+      <div id="window-tools" class="quick-window-tools"></div>
       <button id="close" class="icon-btn quick-close" type="button"></button>
     </header>
-    <div class="editor">
-      <textarea id="input" class="quick-input" rows="3" spellcheck="true"></textarea>
-      <div id="source-tools" class="quick-tools"></div>
-    </div>
-    <div id="result" class="quick-result" aria-live="polite" hidden>
-      <span class="quick-announcement" id="announcement"></span>
-      <textarea id="output" class="quick-output" readonly spellcheck="false" rows="3"></textarea>
-      <span id="detected" class="quick-detected" hidden></span>
-      <div id="tools" class="quick-tools"></div>
-    </div>
-    <div class="quick-actions">
-      <div id="utilities" class="quick-utilities"></div>
-      <p id="hint" class="quick-hint" role="status"></p>
-      <button id="submit" class="btn primary" type="button" disabled></button>
+    <!-- Two sheets: the original and its translation. Each has its tools on the left and one big key on the right. -->
+    <div class="sheets">
+      <section class="sheet from editor">
+        <textarea id="input" class="quick-input" rows="2" spellcheck="true"></textarea>
+        <div class="foot">
+          <div id="source-tools" class="quick-tools"></div>
+          <div id="wave" class="quick-wave" aria-hidden="true" hidden></div>
+          <p id="hint" class="quick-hint" role="status"></p>
+          <span id="count" class="quick-count" hidden></span>
+          <button id="submit" class="key" type="button" disabled></button>
+        </div>
+      </section>
+      <section class="sheet to">
+        <div id="tabs" class="quick-tabs"></div>
+        <div class="paper">
+          <p id="idle" class="quick-idle"></p>
+          <div id="result" class="quick-result" hidden>
+            <span class="quick-announcement" id="announcement" aria-live="polite"></span>
+            <div id="reading" class="quick-reading">
+              <div id="parts" class="quick-output quick-parts" hidden></div>
+              <textarea id="output" class="quick-output" readonly spellcheck="false" rows="1"></textarea>
+              <div id="word" class="quick-word"></div>
+            </div>
+            <div id="failure" class="quick-failure" role="alert" hidden><b aria-hidden="true">!</b><p></p></div>
+            <div id="tools" class="foot quick-tools"></div>
+          </div>
+        </div>
+      </section>
     </div>
     <span id="resize" class="resize" aria-hidden="true">
-        <svg viewBox="0 0 12 12"><path d="M11 4L4 11M11 8L8 11"/></svg>
-      </span>
+      <svg viewBox="0 0 12 12"><path d="M11 4L4 11M11 8L8 11"/></svg>
+    </span>
   </section>
   <script type="module" src="js/quick.js"></script>
 </body>

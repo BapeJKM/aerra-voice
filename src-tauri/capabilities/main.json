@@ -4,6 +4,10 @@
   "permissions": [
     "core:event:allow-listen",
     "core:event:allow-unlisten",
+    "core:window:allow-minimize",
+    "core:window:allow-toggle-maximize",
+    "core:window:allow-is-maximized",
+    "core:window:allow-close",
     "allow-caption-status",
     "allow-study-languages",
     "allow-study-translate",
@@ -13,6 +17,7 @@
     "allow-caption-log",
     "allow-list-caption-apps",
     "allow-start-captions",
+    "allow-toggle-captions",
     "allow-control-captions",
     "allow-get-settings",
     "allow-list-speech-models",

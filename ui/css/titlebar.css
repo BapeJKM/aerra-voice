@@ -1,0 +1,50 @@
+/* The window frame drawn by the page, Windows only. The page scrolls under it, so the scrollbar starts below the buttons. */
+.titlebar { display: none; }
+.framed { --bar: 34px; overflow: hidden; scrollbar-gutter: auto; }
+.framed body {
+  height: calc(100dvh - var(--bar));
+  margin-top: var(--bar);
+  overflow: hidden auto; /* The snow on the Home keys can reach a pixel past the page. */
+  scrollbar-gutter: stable;
+  scroll-padding-top: 82px;
+}
+.framed .titlebar {
+  position: fixed;
+  z-index: calc(var(--z-toast) + 1);
+  inset: 0 0 auto;
+  height: var(--bar);
+  display: flex;
+  justify-content: flex-end;
+  background: var(--bg);
+  app-region: drag;
+  user-select: none;
+}
+.titlebar button {
+  app-region: no-drag;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--text);
+}
+.titlebar button:hover { background: color-mix(in srgb, var(--text) 9%, transparent); }
+.titlebar button:active { background: color-mix(in srgb, var(--text) 5%, transparent); }
+.titlebar [data-act="close"]:hover { background: #c42b1c; color: #fff; }
+.titlebar [data-act="close"]:active { background: #b3271a; color: #fffc; }
+.titlebar svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: geometricPrecision; }
+.inactive .titlebar button:not(:hover) { color: var(--muted); }
+:not(.maximized) > body .titlebar .restore, .maximized .titlebar .full { display: none; }
+.framed .shell { padding-top: 0; min-height: calc(100dvh - var(--bar)); }
+.framed .sidebar { top: 0; min-height: calc(100dvh - var(--bar) - 9px); max-height: calc(100dvh - var(--bar)); padding-top: 9px; }
+/* A dialog must not reach the buttons: they are found by place while it is open. */
+.framed dialog { max-height: calc(100dvh - 2 * var(--bar) - 8px); }
+@media (max-width: 700px) {
+  .framed .sidebar { min-height: 0; max-height: none; }
+}
+@media (forced-colors: active) {
+  .titlebar button:hover { background: Highlight; color: HighlightText; }
+}

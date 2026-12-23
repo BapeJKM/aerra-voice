@@ -22,6 +22,7 @@ pub mod inject;
 pub mod inject;
 pub mod models;
 pub mod postprocess;
+pub mod prompt_action;
 pub mod secrets;
 pub mod selection;
 pub mod settings;

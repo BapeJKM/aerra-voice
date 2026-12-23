@@ -405,6 +405,124 @@ fn send_body(
     parse_response(status, &body)
 }
 
+/// What a streamed answer brings before its end.
+#[derive(Debug, PartialEq)]
+pub enum Arrived<'a> {
+    /// The language auto-detect found. Comes before any text.
+    Detected(&'a str),
+    Text(&'a str),
+}
+pub type Show<'a> = &'a mut dyn FnMut(Arrived) -> Result<(), &'static str>;
+
+/// The answer line by line (NDJSON): `{model}`, `{detected}`, `{t}`..., then `{done}` or `{error}`.
+struct Answer {
+    held: Vec<u8>,
+    done: bool,
+    out: Translation,
+}
+impl Answer {
+    fn new() -> Self {
+        Self { held: Vec::new(), done: false, out: Translation { text: String::new(), detected: None, model: None } }
+    }
+
+    fn push(&mut self, bytes: &[u8], show: Show) -> Result<(), &'static str> {
+        self.held.extend_from_slice(bytes);
+        while let Some(end) = self.held.iter().position(|b| *b == b'\n') {
+            let line: Vec<u8> = self.held.drain(..=end).collect();
+            // A damaged line is skipped, the rest of the translation is kept.
+            let Ok(event) = serde_json::from_slice::<Value>(&line) else { continue };
+            if let Some(text) = event["t"].as_str() {
+                self.out.text.push_str(text);
+                show(Arrived::Text(text))?;
+            } else if let Some(language) = event["detected"].as_str() {
+                self.out.detected = Some(language.to_owned());
+                show(Arrived::Detected(language))?;
+            } else if let Some(model) = event["model"].as_str() {
+                self.out.model = Some(model.to_owned());
+            } else if let Some(error) = event["error"].as_str() {
+                return Err(stream_error(error));
+            } else if event.get("done").is_some() {
+                self.done = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// An answer cut off before its end is an error, not a translation.
+    fn finish(mut self) -> Result<Translation, &'static str> {
+        self.out.text = self.out.text.trim().to_owned();
+        if self.done && !self.out.text.is_empty() { Ok(self.out) } else { Err("network_error") }
+    }
+}
+
+/// A stream answers 200 and names its failure in English (`src/translate.ts`, `src/keyProblems.ts`).
+fn stream_error(message: &str) -> &'static str {
+    if message.starts_with("OpenRouter rejected your key") {
+        "key_rejected"
+    } else if message.starts_with("OpenRouter balance is empty") {
+        "balance_empty"
+    } else if message.starts_with("The model is busy") {
+        "rate_limited"
+    } else {
+        "network_error"
+    }
+}
+
+/// How long a streamed answer may stay silent: a reasoning model thinks before its first word.
+const SILENCE: Duration = Duration::from_secs(40);
+
+/// Like `send_body`, but the text is shown as it is written.
+fn send_streamed(mut body: Value, key: &str, cancelled: &AtomicBool, show: Show) -> Result<Translation, &'static str> {
+    body["stream"] = json!(true);
+    let request = transcription_client()?.post(format!("{TRANSLATE_API}/translate")).bearer_auth(key).json(&body);
+    wait_for_http(
+        async {
+            let silent = |_| "network_error";
+            let mut response = tokio::time::timeout(TIMEOUT, request.send()).await.map_err(silent)?.map_err(|_| "network_error")?;
+            if response.status().as_u16() != 200 {
+                return Err(parse_response(response.status().as_u16(), "").err().unwrap_or("network_error"));
+            }
+            let mut answer = Answer::new();
+            while let Some(bytes) = tokio::time::timeout(SILENCE, response.chunk()).await.map_err(silent)?.map_err(|_| "network_error")? {
+                answer.push(&bytes, &mut *show)?;
+            }
+            answer.finish()
+        },
+        || active(cancelled),
+    )
+}
+
+/// The Translate window's translation of a text that goes in one request.
+pub fn translate_shown(
+    text: &str, t: &Translate, source: Option<&str>, target: &str, cancelled: &AtomicBool, show: Show,
+) -> Result<Translation, &'static str> {
+    let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
+    send_streamed(request_body_from(text, t, source, target, false), &key, cancelled, show)
+}
+
+/// One part of a long text in the Translate window, with its neighbours as context.
+/// `fresh` asks again even when the answer is known.
+pub fn translate_part(
+    text: &str, t: &Translate, source: Option<&str>, target: &str, context: Option<Value>,
+    cancelled: &AtomicBool, session: u64, fresh: bool,
+) -> Result<Translation, &'static str> {
+    let key = key_or_err(secrets::get(Provider::Openrouter)?)?;
+    // The context changes with the parts around. The part is the same one without it.
+    let known = request_body_from(text, t, source, target, false);
+    if t.cache_parts && !fresh {
+        if let Some(hit) = parts().get(session, &known) { return Ok(hit); }
+    }
+    let context = context.filter(Value::is_object);
+    // The page cuts at spaces and line breaks. Chinese or a text without them can leave a part over the limit.
+    let result = join_parts(text, |piece| {
+        let mut body = request_body_from(piece, t, source, target, false);
+        if let Some(context) = &context { body["context"] = context.clone(); }
+        send_streamed(body, &key, cancelled, &mut |_| Ok(()))
+    })?;
+    if t.cache_parts { parts().insert(session, known, result.clone()); }
+    Ok(result)
+}
+
 /// Translate with the OpenRouter key from the credential store.
 pub fn translate(
     text: &str,
@@ -438,7 +556,9 @@ impl PartCache {
     fn insert(&mut self, session: u64, body: Value, result: Translation) {
         if self.session != session { return; }
         self.prune();
-        if self.entries.len() >= 64 { self.entries.remove(0); }
+        self.entries.retain(|(k, _, _)| *k != body);
+        // 50,000 characters are up to about 80 parts, and an edited text leaves its old ones here too.
+        if self.entries.len() >= 500 { self.entries.remove(0); }
         self.entries.push((body, result, Instant::now()));
     }
 }
@@ -929,6 +1049,29 @@ mod tests {
     }
 
     #[test]
+    fn a_streamed_answer_is_shown_as_it_comes_and_must_reach_its_end() {
+        let lines = "{\"model\":\"Sol\"}\n{\"detected\":\"Russian\"}\n{\"t\":\"One 🙂.\\n\\n\"}\nnot json\n{\"t\":\"Two.\"}\n";
+        let read = |tail: &str| {
+            let (mut answer, mut seen) = (Answer::new(), Vec::new());
+            // The network cuts anywhere, inside a character too.
+            for byte in format!("{lines}{tail}").as_bytes().chunks(3) {
+                answer.push(byte, &mut |a| { seen.push(match a { Arrived::Detected(d) => format!("[{d}]"), Arrived::Text(t) => t.into() }); Ok(()) })?;
+            }
+            answer.finish().map(|out| (seen, out))
+        };
+        let (seen, out) = read("{\"done\":true}\n").unwrap();
+        assert_eq!(seen, ["[Russian]", "One 🙂.\n\n", "Two."]);
+        assert_eq!((out.text.as_str(), out.detected.as_deref(), out.model.as_deref()), ("One 🙂.\n\nTwo.", Some("Russian"), Some("Sol")));
+        assert_eq!(read("").unwrap_err(), "network_error");
+        for (message, code) in [("OpenRouter balance is empty", "balance_empty"), ("The model is busy. Try again in a moment.", "rate_limited"),
+            ("OpenRouter rejected your key. Check it in Settings.", "key_rejected"), ("Translation failed", "network_error")] {
+            assert_eq!(read(&format!("{{\"error\":\"{message}\"}}\n")).unwrap_err(), code);
+        }
+        // The window may stop an answer: the text turned out to be in the target language already.
+        assert_eq!(Answer::new().push(lines.as_bytes(), &mut |_| Err("reversed")), Err("reversed"));
+    }
+
+    #[test]
     fn study_preserves_both_sides_of_the_selected_occurrence() {
         let t = Translate::default();
         let body = study_body("bank", "A bank by the river ", " was flooded.", &t, "Russian");
@@ -1244,6 +1387,36 @@ mod tests {
         let out = send("Привет, как дела?", &t(), None, "English (US)", false, &key, &std::sync::atomic::AtomicBool::new(false)).unwrap();
         assert!(!out.text.is_empty());
         assert!(!out.text.chars().any(|c| ('\u{0400}'..='\u{04FF}').contains(&c)), "{}", out.text);
+    }
+
+    /// Set AERRA_PARTS to a JSON file with the parts of a text (`splitChunks`). Costs a few requests with the stored key.
+    #[test]
+    #[ignore]
+    fn live_parts_come_before_the_whole_text() {
+        let texts: Vec<String> = serde_json::from_slice(&std::fs::read(std::env::var("AERRA_PARTS").unwrap()).unwrap()).unwrap();
+        let (t, never, next) = (Translate { cache_parts: false, ..t() }, AtomicBool::new(false), std::sync::atomic::AtomicUsize::new(0));
+        let began = Instant::now();
+        let mut times: Vec<(usize, u128, usize)> = std::thread::scope(|scope| {
+            let workers: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+                let mut mine = Vec::new();
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(text) = texts.get(i) else { return mine };
+                    let context = (i > 0).then(|| json!({"before": {"source": texts[i - 1]}}));
+                    let out = translate_part(text, &t, None, "Russian", context, &never, 0, false).unwrap();
+                    mine.push((i, began.elapsed().as_millis(), out.text.chars().count()));
+                }
+            })).collect();
+            workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+        });
+        times.sort();
+        println!("part, ms, characters: {times:?}; all {} ms", began.elapsed().as_millis());
+        let (began, mut first) = (Instant::now(), 0);
+        let whole = translate_shown(&texts.join("\n\n"), &t, None, "Russian", &never, &mut |a| {
+            if matches!(a, Arrived::Text(_)) && first == 0 { first = began.elapsed().as_millis(); }
+            Ok(())
+        }).unwrap();
+        println!("one request: first words {first} ms, all {} ms, {} characters", began.elapsed().as_millis(), whole.text.chars().count());
     }
 
     #[test]

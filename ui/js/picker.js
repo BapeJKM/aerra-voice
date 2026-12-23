@@ -1,7 +1,7 @@
 // Dropdown that replaces native <select>: same look as Aerra Translator's picker, optional search,
 // keyboard support (arrows, Enter, Esc, Home/End), opens upward when there is no room below.
 
-import { h } from "./dom.js";
+import { h, icon } from "./dom.js";
 import { t } from "./i18n.js";
 
 const CHEVRON = '<svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3"/></svg>';
@@ -13,7 +13,7 @@ let uid = 0;
  * @param {{ footer?: HTMLElement, wholeRows?: boolean, label: string, value: string|null, options: Option[], onChange: (v: string|null) => void, onReselect?: (v: string|null) => void,
  *           search?: boolean, width?: number, onOpen?: Function, custom?: Function, placeholder?: string, buttonLabel?: Function,
  *           pin?: { isPinned: (v: string) => boolean, locked?: (v: string) => boolean, toggle: (v: string) => void } }} cfg
- * Option: { value, label, hint?, pinnable?, disabled? }, { separator: true } or { heading: string } (a group title).
+ * Option: { value, label, hint?, icon?, pinnable?, disabled? }, { separator: true } or { heading: string } (a group title).
  * pin adds a pin button to every option with pinnable !== false. toggle must call setOptions with the
  * new order; the open list keeps its search, scroll and highlighted language.
  */
@@ -74,7 +74,7 @@ export function picker(cfg) {
         "aria-disabled": o.disabled ? "true" : null,
         onclick: () => { if (!o.disabled) choose(o); },
         onmousemove: () => { if (!o.disabled) setActive(i, false); },
-      }, h("span.picker-text", null, o.label), o.hint ? h("span.picker-hint", null, o.hint) : null);
+      }, o.icon ? icon(o.icon) : null, h("span.picker-text", null, o.label), o.hint ? h("span.picker-hint", null, o.hint) : null);
       if (o.value === value) li.insertAdjacentHTML("beforeend", CHECK);
       if (cfg.pin && o.pinnable !== false) li.append(pinButton(o));
       return li;
@@ -192,17 +192,24 @@ export function picker(cfg) {
     const left = Math.max(edge, Math.min(rightEdge - width, b.right - width >= edge ? b.right - width : b.left));
     panel.style.left = "auto";
     panel.style.right = (el.getBoundingClientRect().right - width - left) + "px";
-    const top = dialog ? Math.max(0, dialog.top) : btn.closest(".quick-actions") ? 0
+    const small = btn.closest(".quick"); // the Translate window, only a little taller than a menu
+    const top = dialog ? Math.max(0, dialog.top) : small ? 0
       : document.querySelector("header")?.getBoundingClientRect().bottom ?? 0;
-    const actions = btn.closest(".quick-head")?.closest(".quick")?.querySelector(".quick-actions");
-    const bottom = Math.min(window.innerHeight, dialog?.bottom ?? window.innerHeight,
-      actions?.getBoundingClientRect().top ?? window.innerHeight);
+    const bottom = Math.min(window.innerHeight, dialog?.bottom ?? window.innerHeight);
     const below = bottom - b.bottom - 14;
     const above = b.top - top - 14;
     const need = cfg.onOpen ? 360 : panel.getBoundingClientRect().height;
     const up = need > below && above > below;
     if (up) panel.setAttribute("data-up", "");
     panel.style.maxHeight = Math.max(0, Math.min(360, up ? above : below)) + "px";
+    // With too little room on both sides the menu covers its button instead of shrinking to two rows.
+    panel.style.top = panel.style.bottom = "";
+    if (small && Math.max(above, below) < Math.min(need, 230)) {
+      const tall = Math.min(360, need, window.innerHeight - 20);
+      panel.style.maxHeight = tall + "px";
+      panel.style.top = Math.max(10, Math.min(b.bottom + 6, window.innerHeight - 10 - tall)) - el.getBoundingClientRect().top + "px";
+      panel.style.bottom = "auto";
+    }
     fitRows();
     if (active >= 0) setActive(active, true);
     (searchInput || list).focus({ preventScroll: true });

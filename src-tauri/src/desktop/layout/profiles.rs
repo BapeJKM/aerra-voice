@@ -123,6 +123,24 @@ impl Profile {
             .map(|i| u32::from_be_bytes(rows[i][12..].try_into().unwrap()))
     }
 
+    /// `observation` for any length. Longer words are only known to exist, and
+    /// only those a Russian/Ukrainian keyboard mix-up would change are listed.
+    pub fn attested(&self, word: &str) -> Option<u32> {
+        use sha2::{Digest, Sha256};
+        if !(6..=24).contains(&word.chars().count()) {
+            return self.observation(word);
+        }
+        let number = match self.lang {
+            "ru" => 1,
+            "uk" => 2,
+            _ => return None,
+        };
+        let digest = Sha256::digest(word.to_lowercase().as_bytes());
+        let key = [number, digest[0], digest[1], digest[2], digest[3]];
+        let rows = include_bytes!("../../../data/layout-long.bin").as_chunks::<5>().0;
+        rows.binary_search(&key).is_ok().then_some(1)
+    }
+
     fn weight(&self, gram: [u16; 5]) -> f32 {
         let bytes = gram.map(u16::to_be_bytes);
         let key = bytes.as_flattened();
@@ -174,6 +192,14 @@ mod tests {
         let (shared, rest) = include_bytes!("../../../data/layout-shared.bin").as_chunks::<9>();
         assert!(rest.is_empty() && shared.is_sorted());
         assert!(shared.iter().all(|row| matches!(row[8], 1 | 2)));
+        let (long, rest) = include_bytes!("../../../data/layout-long.bin").as_chunks::<5>();
+        assert!(rest.is_empty() && long.is_sorted());
+        for (lang, word, seen) in [
+            ("ru", "выполняй", true), ("ru", "Поэтому", true), ("uk", "сьогодні", true),
+            ("uk", "поєтому", false), ("uk", "віполняй", false), ("en", "through", false),
+        ] {
+            assert_eq!(lookup(lang).unwrap().attested(word).is_some(), seen, "{word}");
+        }
         assert_eq!(lookup("de-DE").unwrap().lang, "de");
         assert_eq!(lookup("es-MX").unwrap().lang, "es");
         assert!(lookup("xx-XX").is_none());

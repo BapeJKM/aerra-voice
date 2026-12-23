@@ -1,0 +1,61 @@
+/* Winter look. Everything here hangs on the canvases and the class that winter.js adds between December and February. */
+.winter:is(canvas) { position: absolute; z-index: 2; max-width: none; pointer-events: none; }
+.winter-glass:is(canvas) { z-index: 1; border-radius: inherit; }
+.closing .winter-glass { animation: tv-fade .2s both; }
+.winter body:is([data-page="hotkeys"],[data-page="subtitles"]) .toolbar { background: linear-gradient(var(--surface),var(--surface)) 0 0 / 100% calc(100% - var(--snow-gap, 0px)) no-repeat; }
+.winter .tv-saved { position: relative; }
+/* Snow in the air lies under the words and above the surface it belongs to. */
+.winter-sky:is(canvas) { inset: 0; width: 100%; height: 100%; z-index: -1; border-radius: inherit; }
+.winter :is(.sidebar,.history-tools,.term-book,.device-row,.settings .row:first-child) { isolation: isolate; }
+.winter :is(.history-tools,.device-row,.settings .row:first-child) { position: relative; }
+/* The snow keeps its panel in a layer of its own. Lift that layer while a menu hangs out of the panel, or the rows below cover the menu. */
+.winter :is(.history-tools,.term-book,.device-row,.settings .row:first-child):has(.picker.open) { z-index: 3; }
+/* Home: bulbs and falling snow stay behind the keys, the snow on them rides along with the press. */
+.winter-back:is(canvas) { z-index: -1; border-radius: inherit; }
+.winter-keys:is(canvas) { transform: translateY(var(--depth)); transition: transform 230ms cubic-bezier(.15,1.6,.38,1); }
+
+/* The narrow menu is not pinned. Its snow needs a frame, or it stretches over the whole window. */
+@media (max-width: 700px) { .winter .sidebar { position: relative; top: 0; } }
+/* A hat on the mark. It hangs over the corner and takes no room, so the logo and the menu stay where they are. */
+.winter .brand { position: relative; }
+.winter .brand::before {
+  content: "";
+  position: absolute;
+  left: -9px;
+  top: calc(50% - 24px);
+  width: 30px;
+  height: 24.4px;
+  background: url("../icons/art/hat.svg") 0 0 / 100% 100% no-repeat;
+  transform-origin: 60% 75%;
+  pointer-events: none;
+}
+.winter .brand:hover::before { animation: winter-nod .9s ease-out; }
+@keyframes winter-nod {
+  18% { transform: rotate(-9deg) translateY(-1px); }
+  42% { transform: rotate(6deg); }
+  64% { transform: rotate(-3.5deg); }
+  84% { transform: rotate(1.5deg); }
+}
+
+/* The ribbon of the dictionary becomes a knitted one. */
+.winter .term-book::before {
+  width: 22px;
+  height: 46px;
+  right: 20px;
+  background: url("../icons/art/knit.svg") 0 0 / 100% 100% no-repeat;
+  clip-path: none;
+  filter: drop-shadow(0 1px 1.5px #0a225047);
+  transform-origin: 50% 0;
+}
+.winter .winter-tug::before { animation: winter-tug 1.3s ease-out; }
+@keyframes winter-tug {
+  12% { transform: rotate(9deg) scaleY(1.09); }
+  30% { transform: rotate(-7deg); }
+  50% { transform: rotate(4.5deg); }
+  70% { transform: rotate(-2.4deg); }
+  86% { transform: rotate(1deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .winter-keys:is(canvas) { transition: none; }
+  .winter .winter-tug::before, .winter .brand:hover::before { animation: none; }
+}

@@ -1,6 +1,9 @@
 // Hotkeys do not work inside Aerra Voice's own windows: WebView2 takes the keys past the global
 // keyboard hook, and a dictation into our own window loses its focus to the Start menu. When the
-// user presses one of their shortcuts here, the page says so instead of doing nothing.
+// user presses one of their shortcuts here, the page says so instead of doing nothing. Captions need
+// no other window, so their shortcut works here too.
+
+import { invoke } from "./ipc.js";
 
 /** Key id the backend hook understands for a KeyboardEvent.code, or undefined. */
 export function keyId(code) {
@@ -17,7 +20,7 @@ export function keyId(code) {
 
 function bindings(settings) {
   const tr = settings?.translate ?? {};
-  return [settings?.hotkey?.keys, tr.dictate_hotkey?.keys, tr.text_keys, tr.show_keys, tr.next_keys, tr.quick_keys, ...(tr.prompts ?? []).map(p => p.keys)]
+  return [settings?.hotkey?.keys, tr.dictate_hotkey?.keys, tr.text_keys, tr.show_keys, tr.next_keys, tr.quick_keys, tr.caption_keys, ...(tr.prompts ?? []).map(p => p.keys)]
     .filter((keys) => Array.isArray(keys) && keys.length);
 }
 
@@ -46,11 +49,14 @@ export function noticeHotkeys(getSettings, notify) {
     if (document.querySelector("dialog[open]")) return;
     if (flags.some(([prefix, held]) => held && !down.has(prefix + "_l") && !down.has(prefix + "_r"))) return;
     if (e.altKey && e.shiftKey && !e.ctrlKey && !e.metaKey && /^(Alt|Shift)/.test(e.code)) return;
-    const hit = bindings(getSettings()).some((keys) => keys.includes(id) && keys.every(k => down.has(k))
+    const hit = bindings(getSettings()).find((keys) => keys.includes(id) && keys.every(k => down.has(k))
       && ![...down].some(k => /^(alt|ctrl|shift|win)_/.test(k) && !keys.includes(k)));
     if (!hit) return;
     e.preventDefault();
-    if (!e.repeat) notify();
+    if (e.repeat) return;
+    // On Hotkeys the keys are there to be tried.
+    if (hit !== getSettings().translate?.caption_keys || document.body.dataset.page === "hotkeys") return notify();
+    invoke("toggle_captions").catch(() => {});
   }, true);
   window.addEventListener("keyup", (e) => down.delete(keyId(e.code)), true);
   window.addEventListener("blur", () => down.clear());

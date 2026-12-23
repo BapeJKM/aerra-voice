@@ -6,7 +6,7 @@ import { maxLines, roll } from "./roll.js";
 import { h } from "../dom.js";
 import { invoke, isMock, listen } from "../ipc.js";
 import { errorText, t, setLanguage } from "../i18n.js";
-import { blocks, saveStyle, button, editor, glyph, newer, paint, readStyle } from "./controls.js";
+import { blocks, saveStyle, button, editor, glyph, looksRow, newer, paint, readStyle } from "./controls.js";
 
 const clamp = (n, min, max) => Math.max(min, Math.min(n, max));
 
@@ -55,7 +55,7 @@ function overlay(host, source) {
   const translations = roll(sub, place, () => spoken("translation"));
   const panel = h("section.cc-pop", { hidden: true });
   const grab = button("cc-grab", "grip", t("cc_move"), null, true);
-  const pause = button("cc-tool", "pause", t("cc_pause"), () =>
+  const pause = button("cc-tool.cc-pause", "pause", t("cc_pause"), () =>
     control(state.phase === "paused" ? "resume" : "pause"), true);
   const name = h("span", { title: source }, source);
   let muted = false;
@@ -163,10 +163,10 @@ function overlay(host, source) {
   }
   const bar = h("div.cc-bar", null, grab, name, mute, pause, book,
     button("cc-tool", "center", t("cc_center"), () => show("center"), true),
-    button("cc-tool", "settings", t("cc_style"), customize, true),
+    button("cc-tool.cc-dress", "settings", t("cc_style"), customize, true),
     button("cc-tool.cc-review", "history", t("cc_review"), () => { clean(true); control("review"); }, true),
     button("cc-tool", "hide", t("cc_hide"), () => clean(true), true),
-    button("cc-tool", "stop", t("cc_stop"), () => control("stop"), true));
+    button("cc-tool.cc-stop", "stop", t("cc_stop"), () => control("stop"), true));
   const guides = h("div.cc-guides", { hidden: true, "aria-hidden": true });
   const group = h("div.cc-overlay", null, bar, box, sub);
   const stage = h("div.cc-stage", null, guides, group, panel);
@@ -270,6 +270,7 @@ function overlay(host, source) {
     const w = stage.clientWidth, h = stage.clientHeight;
     if (!w || !h) return;
     stage.classList.toggle("cc-compact", w >= 660 && h <= 650);
+    stage.classList.toggle("cc-dressing", !panel.hidden && !study);
     const order = blocks(style, state.show || "original");
     const both = order.length === 2;
     const toolbar = bar.offsetHeight + 7;
@@ -357,14 +358,22 @@ function overlay(host, source) {
     }
     clean(false);
   }
+  function dress() {
+    const edit = (tab) => editor(style, state.show || "original", () => { looks.sync(); place(); }, area, tab);
+    const looks = looksRow(() => style, () => {
+      saveStyle(style);
+      looks.sync();
+      const old = panel.querySelector(".cc-style");
+      old.replaceWith(edit(old.querySelector(".segmented [aria-checked=true]")?.dataset.value));
+      place();
+    });
+    panel.replaceChildren(h("div.cc-pophead", null, h("strong", null, t("cc_style")),
+      button("icon-btn", "x", t("cc_close"), () => clean(false), true)), looks, edit());
+  }
   function customize() {
     exitStudy();
     panel.hidden = !panel.hidden;
-    if (!panel.hidden) {
-      panel.replaceChildren(h("div.cc-pophead", null, h("strong", null, t("cc_style")),
-        button("icon-btn", "x", t("cc_close"), () => clean(false), true)),
-        editor(style, state.show || "original", place, area));
-    }
+    if (!panel.hidden) dress();
     place();
   }
   for (const el of [box, sub]) {
@@ -456,12 +465,30 @@ function overlay(host, source) {
       if (drag) { move(...d); finish(); }
     });
   }
+  // The Subtitles page edits the same style. Take it over at once, unless the user is moving the blocks here.
+  function restyle(e) {
+    if (e.key !== "av.subtitleStyle.v2" || drag || !panel.hidden) return;
+    Object.assign(style, readStyle({ w: area.w, h: area.h }));
+    place();
+  }
+  window.addEventListener("storage", restyle);
   const observer = new ResizeObserver(place);
   for (const element of [group, panel, stage]) observer.observe(element);
   const heartbeat = isMock ? null : setInterval(sendLayout, 3000);
   return {
     show,
     update(next) {
+      if (state?.session === next.session && state.phase === next.phase) {
+        // Only the notice changed. An open dictionary keeps its frozen text.
+        state = next;
+        if (study) return;
+        captions.reset();
+        translations.reset();
+        sub.textContent = "";
+        box.textContent = state.notice_key ? t(state.notice_key) : "";
+        place();
+        return;
+      }
       exitStudy();
       if (state?.session !== next.session) last = lastTranslation = 0;
       speech.stop();
@@ -506,6 +533,7 @@ function overlay(host, source) {
       captions.reset();
       translations.reset();
       document.removeEventListener('pointerdown', reveal, true);
+      window.removeEventListener("storage", restyle);
       observer.disconnect();
       clearInterval(heartbeat);
     },

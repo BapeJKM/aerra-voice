@@ -54,6 +54,7 @@ fn check_status(status: reqwest::StatusCode) -> CloudResult<()> {
     match status.as_u16() {
         200..=299 => Ok(()),
         401 | 403 => Err("invalid_key"),
+        402 => Err("balance_empty"),
         413 => Err("audio_too_large"),
         429 => Err("rate_limited"),
         _ => Err("network_error"),
@@ -174,15 +175,51 @@ pub struct Cloud {
     stt_catalog: Arc<Cache<Vec<SttModel>>>,
     model_list: Arc<Cache<Vec<CatalogModel>>>,
     editors: Arc<Cache<Vec<CloudModel>>>,
+    /// Why the last speech request was refused, for the log.
+    rejection: Arc<Mutex<Option<String>>>,
+}
+
+/// Providers refuse very short clips: Alibaba answers 400 "Audio length must be between 1s and 300s".
+/// Live typing cuts phrases of about half a second, so short audio gets silence at the end.
+const MIN_AUDIO_SAMPLES: usize = SAMPLE_RATE as usize * 5 / 4;
+
+fn long_enough(audio: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    if audio.len() >= MIN_AUDIO_SAMPLES {
+        return audio.into();
+    }
+    let mut padded = audio.to_vec();
+    padded.resize(MIN_AUDIO_SAMPLES, 0.0);
+    padded.into()
+}
+
+/// Status, error codes and audio length of a refused request. Never the message: a provider may
+/// quote the request in it.
+fn rejection(status: u16, body: &Value, audio_ms: u64) -> String {
+    let error = &body["error"];
+    let raw = &error["metadata"]["raw"];
+    let raw = raw.as_str().and_then(|s| serde_json::from_str(s).ok()).unwrap_or_else(|| raw.clone());
+    let codes = [&error["code"], &error["metadata"]["provider_name"], &raw["code"], &raw["error"]["code"]]
+        .into_iter()
+        .filter_map(|v| v.as_str())
+        .filter(|s| s.len() <= 60 && s.chars().all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c)))
+        .map(|s| format!(" {s}"))
+        .collect::<String>();
+    format!("audio_ms={audio_ms} status={status}{codes}")
 }
 
 impl Cloud {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn take_rejection(&self) -> Option<String> {
+        self.rejection.lock().ok()?.take()
+    }
+
     pub fn new(root: PathBuf) -> Self {
         Self {
             speech: Arc::new(Cache::new(root.join("openrouter-speech-models.json"))),
             editors: Arc::new(Cache::new(root.join("openrouter-cleanup-models.json"))),
             stt_catalog: Arc::new(Cache::new(root.join("openrouter-stt-catalog.json"))),
             model_list: Arc::new(Cache::new(root.join("openrouter-model-list.json"))),
+            rejection: Arc::default(),
         }
     }
 
@@ -270,7 +307,7 @@ impl Cloud {
             .as_ref()
             .and_then(|models| models.iter().find(|model| model.id == settings.cloud_model));
         let body = request_body(
-            audio,
+            &long_enough(audio),
             &settings.cloud_model,
             &settings.language,
             settings.spelling(true),
@@ -293,6 +330,11 @@ impl Cloud {
                     return Err("unknown_model");
                 }
                 if matches!(response.status().as_u16(), 400 | 422) {
+                    let status = response.status().as_u16();
+                    let body = response.json::<Value>().await.unwrap_or_default();
+                    if let Ok(mut last) = self.rejection.lock() {
+                        *last = Some(rejection(status, &body, audio_ms));
+                    }
                     return Err("request_rejected");
                 }
                 check_status(response.status())?;
@@ -1036,6 +1078,10 @@ mod tests {
         assert_eq!(*list, vec![1]);
         assert_eq!(*cache.get(|| Ok(vec![1, 2])).unwrap(), vec![1, 2]);
         assert_eq!(
+            check_status(reqwest::StatusCode::PAYMENT_REQUIRED),
+            Err("balance_empty")
+        );
+        assert_eq!(
             check_status(reqwest::StatusCode::PAYLOAD_TOO_LARGE),
             Err("audio_too_large")
         );
@@ -1067,6 +1113,28 @@ mod tests {
             Cache::<Vec<String>>::new(path).get(|| Err("network_error")),
             Err("network_error")
         );
+    }
+
+    #[test]
+    fn short_clips_reach_the_provider_minimum() {
+        let half_second = vec![0.5; 8_000];
+        let padded = long_enough(&half_second);
+        assert!(padded.len() > SAMPLE_RATE as usize);
+        assert_eq!(padded[..8_000], half_second[..]);
+        assert!(padded[8_000..].iter().all(|s| *s == 0.0));
+        let long = vec![0.5; MIN_AUDIO_SAMPLES + 1];
+        assert_eq!(long_enough(&long).len(), long.len());
+    }
+
+    #[test]
+    fn a_rejection_names_codes_and_never_the_message() {
+        let body = json!({"error": {"code": 400, "message": "said secret words", "metadata": {
+            "provider_name": "Alibaba",
+            "raw": "{\"code\":\"InvalidFile.AudioLengthError\",\"message\":\"secret\"}"}}});
+        assert_eq!(rejection(400, &body, 512), "audio_ms=512 status=400 Alibaba InvalidFile.AudioLengthError");
+        let odd = json!({"error": {"code": "said secret words"}});
+        assert_eq!(rejection(422, &odd, 900), "audio_ms=900 status=422");
+        assert_eq!(rejection(400, &Value::Null, 900), "audio_ms=900 status=400");
     }
 
     #[test]

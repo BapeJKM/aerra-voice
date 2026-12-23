@@ -12,7 +12,11 @@ use super::{
     core::{lock, Core, IpcResult},
     shell,
 };
-use crate::settings::{Device, Engine, Settings};
+use crate::{
+    app_audio::Front,
+    engines::EngineBank,
+    settings::{Device, Engine, Settings, UiLanguage},
+};
 use serde_json::{json, Value};
 use std::{
     sync::{
@@ -26,7 +30,7 @@ use tauri::{AppHandle, Manager, State, WebviewWindow};
 use windows_sys::Win32::{
     Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR},
     UI::WindowsAndMessaging::{
-        SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_HIDE,
+        GetWindowRect, SetWindowPos, ShowWindow, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER, SW_HIDE,
         SW_SHOWNOACTIVATE,
     },
 };
@@ -45,13 +49,8 @@ pub(super) struct Controller {
     input: Arc<Mutex<()>>,
 }
 
-/// What the captions show: the phrase, its translation, or the phrase with the translation below.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Show {
-    Original,
-    Translation,
-    Both,
-}
+// What the captions show: the phrase, its translation, or the phrase with the translation below.
+use crate::settings::CaptionShow as Show;
 
 impl Show {
     fn parse(value: Option<&str>) -> Option<Self> {
@@ -86,6 +85,8 @@ struct Source {
     target: Option<String>,
     phase: &'static str,
     error: Option<&'static str>,
+    /// Something the user should know while captions go on.
+    notice: Option<&'static str>,
     last_layout: Instant,
     // The launch monitor's work area in physical pixels: left, top, width, height.
     area: [i32; 4],
@@ -93,14 +94,26 @@ struct Source {
     rects: Vec<Rect>,
     ink_count: usize,
     worker: Option<Arc<AtomicBool>>,
+    /// The loaded speech model. It outlives a pause, so that Continue starts at once.
+    engines: Option<Arc<EngineBank>>,
+    /// Set when the captions end for good. A pause lets the phrase in work finish: breaking it off
+    /// would close the process that holds the model.
+    closing: Arc<AtomicBool>,
 }
 
 impl Source {
-    fn cancel(&mut self) {
+    fn pause(&mut self) {
         self.speech.clear();
+        self.notice = None;
         if let Some(token) = self.worker.take() {
             token.store(true, Ordering::Release);
         }
+    }
+
+    fn cancel(&mut self) {
+        self.pause();
+        self.closing.store(true, Ordering::Release);
+        self.engines = None;
     }
 }
 
@@ -113,12 +126,12 @@ impl Controller {
         let Some(s) = &self.current else {
             return json!({"session":self.session, "phase":"off", "kind":"microphone", "source":"",
                 "language":"auto", "theme":"system", "ui_language":"system", "show":"original",
-                "target":null, "read_aloud":false, "error_key":null});
+                "target":null, "read_aloud":false, "notice_key":null, "error_key":null});
         };
         json!({"session":self.session, "phase":s.phase, "kind":s.input.kind(), "source":s.name,
                "language":s.settings.language, "theme":s.settings.theme,
                "ui_language":s.settings.ui_language, "show":s.show.name(), "target":s.target,
-               "read_aloud":s.read_aloud, "error_key":s.error})
+               "read_aloud":s.read_aloud, "notice_key":s.notice, "error_key":s.error})
     }
 
     pub(super) fn uses(&self, id: &str) -> bool {
@@ -216,12 +229,15 @@ impl Controller {
             target,
             phase: "starting",
             error: None,
+            notice: None,
             last_layout: Instant::now(),
             area: [0; 4],
             frame: [0; 4],
             rects: vec![],
             ink_count: 0,
             worker: None,
+            engines: None,
+            closing: Arc::default(),
         });
         Ok(())
     }
@@ -230,7 +246,7 @@ impl Controller {
         let source = self.active(session)?;
         match action {
             "pause" if matches!(source.phase, "starting" | "listening") => {
-                source.cancel();
+                source.pause();
                 source.phase = "paused";
             }
             "resume" if source.phase == "paused" => source.phase = "starting",
@@ -380,23 +396,199 @@ pub(super) fn start_captions(
     }
     let mut settings = configure(core.settings(), engine, model, cloud_model, translate_model, effort)?;
     settings.language = language;
-    if settings.engine == Engine::Local {
-        // This command runs on the window thread. Only accept an already verified
-        // model here. The capture worker rechecks the files before using them.
-        core.models.readiness(&settings.local_model)?;
+    let launch = Launch {
+        input,
+        name: source,
+        settings,
+        show,
+        target: target.filter(|_| show != Show::Original),
+        read_aloud: read_aloud.unwrap_or(false),
+        share_context: share_context.unwrap_or(false),
+    };
+    launch.check(&core)?;
+    open_session(&app, &core, launch, None, None)?;
+    Ok(())
+}
+
+/// Everything a session starts with: from the Subtitles page or from its remembered choices.
+struct Launch {
+    input: captions::Source,
+    name: String,
+    settings: Settings,
+    show: Show,
+    target: Option<String>,
+    read_aloud: bool,
+    share_context: bool,
+}
+
+impl Launch {
+    /// The remembered choices with the program in front as the source.
+    fn remembered(saved: &Settings, front: Front) -> Self {
+        let chosen = &saved.captions;
+        let settings = saved.for_captions();
+        let (input, name) = match front {
+            Front::Program(app) => (captions::Source::App(app.id), app.name),
+            Front::Computer => (captions::Source::System, computer_name(saved.ui_language).into()),
+            // Not an id of any process. The session only shows that the program closed.
+            Front::Gone => (captions::Source::App("closed".into()), "Aerra Voice".into()),
+        };
+        Self {
+            input,
+            name,
+            show: chosen.show,
+            target: (chosen.show != Show::Original).then(|| settings.translate.target.clone()),
+            read_aloud: chosen.read_aloud,
+            share_context: chosen.share_context,
+            settings,
+        }
     }
-    let read_aloud = read_aloud.unwrap_or(false);
-    if (read_aloud || (show != Show::Original && settings.translate.local_model.is_none())
-        || settings.engine == Engine::Openrouter)
-        && !crate::secrets::get(crate::settings::Provider::Openrouter)?.is_some_and(|k| !k.trim().is_empty())
-    {
-        return Err("key_missing".into());
+
+    fn needs_key(&self) -> bool {
+        self.read_aloud
+            || self.settings.engine == Engine::Openrouter
+            || (self.show != Show::Original && self.settings.translate.local_model.is_none())
+    }
+
+    fn check(&self, core: &Core) -> Result<(), &'static str> {
+        if self.settings.engine == Engine::Local {
+            // This runs on the window thread. Only accept an already verified
+            // model here. The capture worker rechecks the files before using them.
+            core.models.readiness(&self.settings.local_model)?;
+        }
+        if self.needs_key()
+            && !crate::secrets::get(crate::settings::Provider::Openrouter)?.is_some_and(|k| !k.trim().is_empty())
+        {
+            return Err("key_missing");
+        }
+        Ok(())
+    }
+}
+
+fn computer_name(language: UiLanguage) -> &'static str {
+    match if language == UiLanguage::System { shell::system_language() } else { language } {
+        UiLanguage::Ru => "Весь звук компьютера",
+        UiLanguage::Uk => "Весь звук комп'ютера",
+        _ => "All computer sound",
+    }
+}
+
+/// What the shortcut says about a launch that cannot work. None lets it start.
+fn launch_problem(gone: bool, check: Result<(), &'static str>) -> Option<&'static str> {
+    match check {
+        _ if gone => Some("app_closed"),
+        // Nobody verified this model since the app started. The capture worker does it before
+        // recognition, and the overlay says that it is preparing.
+        Ok(()) | Err("model_checking") => None,
+        Err("key_missing") => Some("cc_key_missing"),
+        Err(code) => Some(code),
+    }
+}
+
+/// The same model as RECOMMENDED in `ui/js/pages/subtitles.js`.
+const RECOMMENDED: &str = "parakeet-ultra";
+const RECOMMENDED_LANGUAGES: &str = "auto bg hr cs da nl en et fi fr de el hu it lv lt mt pl pt ro ru sk sl es sv uk";
+/// How long a launch that failed stays on the screen.
+const PROBLEM_SHOWN: Duration = Duration::from_secs(6);
+/// Inside a window of Aerra Voice the page and the keyboard hook can both report one press.
+const SAME_PRESS: Duration = Duration::from_millis(300);
+
+/// The shortcut: stop captions, or start them for the window in front. Nothing takes the focus.
+pub(super) fn toggle(app: &AppHandle) {
+    let (pressed, front) = (Instant::now(), crate::inject::foreground());
+    let app = app.clone();
+    thread::spawn(move || {
+        // Presses wait for each other, so a quick second one stops what the first one started.
+        static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+        let mut last = lock(&LAST);
+        if last.is_some_and(|at| pressed.saturating_duration_since(at) < SAME_PRESS) {
+            return;
+        }
+        *last = Some(pressed);
+        let core = app.state::<Arc<Core>>().inner().clone();
+        // Name the program before the window thread gets busy. It is not needed for a stop.
+        let launch = lock(&core.captions).current.is_none().then(|| {
+            let front_program = crate::app_audio::in_front(front);
+            let near = matches!(front_program, Front::Program(_)).then_some(front).flatten().and_then(center);
+            let gone = matches!(front_program, Front::Gone);
+            let mut saved = core.settings();
+            // Nobody chose a model for captions yet: the one the Subtitles page suggests.
+            let language = saved.captions.language.as_ref().unwrap_or(&saved.language);
+            if saved.captions.local_model.is_none() && RECOMMENDED_LANGUAGES.split(' ').any(|l| l == language)
+                && core.models.is_installed(RECOMMENDED) {
+                saved.captions.local_model = Some(RECOMMENDED.into());
+            }
+            let launch = Launch::remembered(&saved, front_program);
+            let problem = launch_problem(gone, launch.check(&core));
+            (launch, near, problem)
+        });
+        let (done, finished) = mpsc::channel();
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let session = {
+                let state = lock(&core.captions);
+                state.current.is_some().then_some(state.session)
+            };
+            let result = match (session, launch) {
+                (Some(session), _) => change(&handle, &core, session, "stop", None).map(|_| ()),
+                (None, Some((launch, near, problem))) => open_session(&handle, &core, launch, near, problem)
+                    .map(|session| if problem.is_some() { dismiss_later(&handle, session) }),
+                // They ended on their own between the press and this moment.
+                (None, None) => Ok(()),
+            };
+            if let Err(error) = result {
+                core.log(error.code, None);
+            }
+            let _ = done.send(());
+        });
+        let _ = finished.recv_timeout(Duration::from_secs(5));
+    });
+}
+
+/// The page of Aerra Voice reports the shortcut itself: WebView2 keeps the keys from the hook.
+#[tauri::command]
+pub(super) fn toggle_captions(app: AppHandle, window: WebviewWindow) -> IpcResult<()> {
+    if !matches!(window.label(), "main" | "quick") {
+        return Err("invalid_setting".into());
+    }
+    toggle(&app);
+    Ok(())
+}
+
+fn center(window: usize) -> Option<(f64, f64)> {
+    let mut r = windows_sys::Win32::Foundation::RECT::default();
+    (unsafe { GetWindowRect(window as _, &mut r) } != 0)
+        .then(|| (f64::from(r.left + r.right) / 2.0, f64::from(r.top + r.bottom) / 2.0))
+}
+
+/// Any later action has another session number and keeps its captions.
+fn dismiss_later(app: &AppHandle, session: u64) {
+    let app = app.clone();
+    thread::spawn(move || {
+        thread::sleep(PROBLEM_SHOWN);
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            let core = handle.state::<Arc<Core>>().inner().clone();
+            let _ = change(&handle, &core, session, "stop", None);
+        });
+    });
+}
+
+/// Opens the overlay on the monitor with the point `near`, or with the pointer. With a `problem`
+/// it only shows that text.
+fn open_session(
+    app: &AppHandle,
+    core: &Core,
+    launch: Launch,
+    near: Option<(f64, f64)>,
+    problem: Option<&'static str>,
+) -> IpcResult<u64> {
+    if lock(&core.captions).current.is_some() {
+        return Err("cancelled".into());
     }
     let overlay = app.get_webview_window("captions").ok_or("state_error")?;
-    let monitor = app
-        .cursor_position()
-        .ok()
-        .and_then(|p| app.monitor_from_point(p.x, p.y).ok().flatten())
+    let monitor = near
+        .or_else(|| app.cursor_position().ok().map(|p| (p.x, p.y)))
+        .and_then(|(x, y)| app.monitor_from_point(x, y).ok().flatten())
         .or_else(|| app.primary_monitor().ok().flatten())
         .ok_or("state_error")?;
     let work = monitor.work_area();
@@ -404,13 +596,17 @@ pub(super) fn start_captions(
         .set_position(work.position)
         .map_err(|_| "state_error")?;
     overlay.set_size(work.size).map_err(|_| "state_error")?;
-    let target = target.filter(|_| show != Show::Original);
-    let snapshot = {
+    let (session, snapshot) = {
         let mut state = lock(&core.captions);
-        state.start(input, source, settings, show, target)?;
+        let show = launch.show;
+        state.start(launch.input, launch.name, launch.settings, show, launch.target)?;
         if let Some(current) = state.current.as_mut() {
-            current.read_aloud = read_aloud;
-            current.share_context = show != Show::Original && share_context.unwrap_or(false);
+            current.read_aloud = launch.read_aloud;
+            current.share_context = show != Show::Original && launch.share_context;
+            if let Some(code) = problem {
+                current.phase = "error";
+                current.error = Some(code);
+            }
             current.area = [
                 work.position.x,
                 work.position.y,
@@ -418,10 +614,14 @@ pub(super) fn start_captions(
                 work.size.height as i32,
             ];
         }
-        state.snapshot()
+        (state.session, state.snapshot())
     };
-    update(&app, snapshot);
-    Ok(())
+    if let Some(code) = problem {
+        core.log("caption_failed", None);
+        core.log(code, None);
+    }
+    update(app, snapshot);
+    Ok(session)
 }
 
 #[tauri::command]
@@ -725,7 +925,7 @@ pub(super) fn caption_layout(
         let _ = change(&app, &core, session, "stop", None);
         return Err(code.into());
     }
-    let (source, settings, token, input, show, target, share_context, clock) = {
+    let (source, settings, token, input, show, target, share_context, clock, local, closing) = {
         let mut state = lock(&core.captions);
         let source = state.active(session)?;
         source.last_layout = Instant::now();
@@ -741,7 +941,10 @@ pub(super) fn caption_layout(
         let clock = source.clock.clone();
         let (input, settings) = (source.input.clone(), source.settings.clone());
         let (show, target, consent) = (source.show, source.target.clone(), source.share_context);
-        (input, settings, token, state.input.clone(), show, target, consent, clock)
+        let local = (settings.engine == Engine::Local)
+            .then(|| source.engines.get_or_insert_with(|| Arc::new(core.workers.open())).clone());
+        let closing = source.closing.clone();
+        (input, settings, token, state.input.clone(), show, target, consent, clock, local, closing)
     };
     let core = core.inner().clone();
     thread::spawn(move || {
@@ -760,13 +963,12 @@ pub(super) fn caption_layout(
         let result = if settings.engine == Engine::Local && !core.models.is_installed(&settings.local_model) {
             Err(core.models.readiness(&settings.local_model).err().unwrap_or("model_missing"))
         } else {
-            // Drop this worker before releasing the exclusive input lock on pause or stop.
-            let local = (settings.engine == Engine::Local).then(|| core.workers.open());
             captions::run(
                 &source,
-                local.as_ref().unwrap_or(&core.engines),
+                local.as_deref().unwrap_or(&core.engines),
                 &settings,
                 token.clone(),
+                closing,
                 failure.clone(),
                 clock,
                 || {
@@ -781,6 +983,15 @@ pub(super) fn caption_layout(
                         "caption_activity",
                         json!({"session":session,"group":group}),
                     );
+                },
+                |muted| {
+                    let snapshot = {
+                        let mut state = lock(&core.captions);
+                        let Ok(source) = state.active(session) else { return };
+                        source.notice = muted.then_some("cc_source_muted");
+                        state.snapshot()
+                    };
+                    update(&app, snapshot);
                 },
                 |text, group, epoch, times| {
                     if token.load(Ordering::Acquire) {
@@ -887,6 +1098,7 @@ impl Translator {
                 }
             }
             let mut memory = Memory::default();
+            let mut spoken = captions::language::Language::new(&language);
             while !token.load(Ordering::Acquire) {
                 let next = lock(&queue).front().cloned();
                 let Some(phrase) = next else {
@@ -916,6 +1128,10 @@ impl Translator {
                 let expired = || at.elapsed() >= budget || !lock(&queue).owns(segment);
                 let source = crate::translate::speech_language(&language);
                 let result = if settings.local_model.is_some() {
+                    // Guessing from one short phrase finds no language or a wrong one, and the
+                    // phrase then stays untranslated. The session knows better.
+                    let source = source.or_else(|| spoken.source(text));
+                    spoken.follow(text, true, false);
                     core.local_translation(text, &settings, source, &target, &token, expired)
                 } else {
                     crate::translate::caption(text, &settings, source, &target, before.as_deref(), &token, expired)
@@ -984,6 +1200,12 @@ impl Translator {
 }
 
 pub(super) fn maintenance(app: &AppHandle, core: &Arc<Core>, settings: &Settings) {
+    // Paused captions keep their model as long as dictation keeps its own (Settings, Models).
+    let waiting = lock(&core.captions).current.as_ref()
+        .filter(|s| s.phase == "paused").and_then(|s| s.engines.clone());
+    if let Some(engines) = waiting {
+        engines.tick(settings);
+    }
     // Cancel directly on this thread. A stalled event loop must not keep recording.
     let expired = {
         let mut state = lock(&core.captions);
@@ -1046,6 +1268,77 @@ mod tests {
         assert!(saved.translate.reasoning.is_empty());
         assert_eq!(chosen.cloud_model, "vendor/asr");
         assert!(configure(saved, None, None, Some("vendor/asr".into()), None, None).is_err());
+    }
+
+    fn app_in_front(id: &str) -> Front {
+        Front::Program(crate::app_audio::App { id: id.into(), exe: "chrome.exe".into(), name: "Google Chrome".into(),
+            browser: true, audible: false, icon: None })
+    }
+
+    #[test]
+    fn the_shortcut_uses_the_window_in_front_and_the_remembered_choices() {
+        let mut saved = Settings { ui_language: UiLanguage::En, engine: Engine::Openrouter, ..Default::default() };
+        saved.captions.source = crate::settings::CaptionSource::Microphone;
+        saved.captions.program = Some(crate::settings::CaptionProgram { exe: "vlc.exe".into(), name: "VLC".into() });
+        saved.captions.local_model = Some("ribbon-1".into());
+        let launch = Launch::remembered(&saved, app_in_front("7:1"));
+        assert_eq!((launch.input.kind(), launch.input.id(), launch.name.as_str()), ("app", "7:1", "Google Chrome"));
+        assert_eq!((launch.settings.engine, launch.settings.local_model.as_str()), (Engine::Local, "ribbon-1"));
+        assert_eq!((launch.show, launch.target.clone(), launch.needs_key()), (Show::Original, None, false));
+        saved.captions.show = Show::Both;
+        saved.captions.target = Some("German".into());
+        let launch = Launch::remembered(&saved, Front::Computer);
+        assert_eq!((launch.input.kind(), launch.name.as_str()), ("system", "All computer sound"));
+        assert_eq!((launch.target.as_deref(), launch.needs_key()), (Some("German"), true));
+        // A local translator needs no key, reading aloud does.
+        saved.translate.local_model = Some("translategemma-4b".into());
+        assert!(!Launch::remembered(&saved, Front::Computer).needs_key());
+        saved.captions.read_aloud = true;
+        assert!(Launch::remembered(&saved, Front::Computer).needs_key());
+        // Every launch passes the checks of a session, the one that failed too.
+        for front in [app_in_front("7:1"), Front::Computer, Front::Gone] {
+            let l = Launch::remembered(&saved, front);
+            Controller::default().start(l.input, l.name, l.settings, l.show, l.target).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_failed_launch_has_a_text_and_a_model_nobody_checked_yet_starts() {
+        assert_eq!(launch_problem(false, Ok(())), None);
+        assert_eq!(launch_problem(false, Err("model_checking")), None);
+        assert_eq!(launch_problem(false, Err("model_missing")), Some("model_missing"));
+        assert_eq!(launch_problem(false, Err("key_missing")), Some("cc_key_missing"));
+        assert_eq!(launch_problem(true, Ok(())), Some("app_closed"));
+        let texts = include_str!("../../../ui/js/i18n.js");
+        for key in ["model_missing", "checksum_mismatch", "cc_key_missing", "app_closed", "cc_source_muted"] {
+            assert_eq!(texts.matches(&format!("\n  {key}: ")).count(), 3, "{key}");
+        }
+    }
+
+    #[test]
+    fn the_page_and_the_shortcut_suggest_the_same_model() {
+        let page = include_str!("../../../ui/js/pages/subtitles.js");
+        assert!(page.contains(&format!("const RECOMMENDED = \"{RECOMMENDED}\"")));
+        assert!(page.contains(RECOMMENDED_LANGUAGES));
+    }
+
+    #[test]
+    fn the_windows_that_report_the_shortcut_may_call_it() {
+        assert!(include_str!("../../build.rs").contains("\"toggle_captions\""));
+        for allowed in [include_str!("../../capabilities/main.json"), include_str!("../../capabilities/quick.json")] {
+            assert!(allowed.contains("\"allow-toggle-captions\""));
+        }
+    }
+
+    #[test]
+    fn a_muted_program_is_a_notice_that_ends_with_the_capture() {
+        let (mut c, _) = starting();
+        c.transition(1, None).unwrap();
+        assert_eq!(c.snapshot()["notice_key"], Value::Null);
+        c.active(1).unwrap().notice = Some("cc_source_muted");
+        assert_eq!((c.snapshot()["phase"].clone(), c.snapshot()["notice_key"].clone()), (json!("listening"), json!("cc_source_muted")));
+        c.control(1, "pause").unwrap();
+        assert_eq!(c.snapshot()["notice_key"], Value::Null);
     }
 
     fn mic(id: &str) -> captions::Source {
@@ -1150,13 +1443,24 @@ mod tests {
         assert!(token.load(Ordering::Acquire));
         assert_eq!(c.snapshot()["phase"], "paused");
         assert_eq!(c.control(1, "resume"), Err("cancelled"));
+        // The model waits through the pause and closes with the captions.
+        let bank = Arc::new(EngineBank::new(std::path::PathBuf::new()));
+        let closing = {
+            let source = c.active(2).unwrap();
+            source.engines = Some(bank.clone());
+            source.closing.clone()
+        };
         c.control(2, "resume").unwrap();
+        assert_eq!(Arc::strong_count(&bank), 2);
+        assert!(!closing.load(Ordering::Acquire));
         assert_eq!(c.active(3).unwrap().input, mic("input-1"));
         assert!(c.active(3).unwrap().worker.is_none());
         assert_eq!(c.transition(1, Some("no_microphone")), Err("cancelled"));
         assert_eq!(c.control(1, "stop"), Err("cancelled"));
         assert_eq!(c.snapshot()["phase"], "starting");
         c.control(3, "stop").unwrap();
+        assert_eq!(Arc::strong_count(&bank), 1);
+        assert!(closing.load(Ordering::Acquire));
         assert!(!c.uses(&model));
         assert_eq!(c.snapshot()["phase"], "off");
         assert!(c.active(3).is_err());

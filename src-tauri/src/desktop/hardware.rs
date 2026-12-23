@@ -39,7 +39,10 @@ fn recommend(ram: u64, vram: usize, threads: usize) -> (&'static str, &'static s
     } else {
         "base"
     };
-    let editor = if ram >= 15000 && vram >= 5600 {
+    // edit-ow-2 kept every negation and number in the cleanup cases (bench/README.md). The 4B model
+    // is not measured. By file size it needs about 1.4 GB more video memory: that fits a 6 GB card
+    // next to Parakeet, but not next to Whisper Turbo and a busy desktop.
+    let editor = if ram >= 15000 && vram >= 7600 {
         "edit-ow-4"
     } else if ram >= 10000 && (threads >= 8 || vram >= 3000) {
         "edit-ow-2"
@@ -135,5 +138,6 @@ fn display_adapter_does_not_override_whisper_probe() {
 fn recommendations_follow_memory_budget() {
     assert_eq!(recommend(4096, 0, 2), ("base", "edit-ow-08"));
     assert_eq!(recommend(12000, 3000, 8), ("parakeet-ultra", "edit-ow-2"));
-    assert_eq!(recommend(16000, 6144, 16), ("parakeet-ultra", "edit-ow-4"));
+    assert_eq!(recommend(16000, 6144, 16), ("parakeet-ultra", "edit-ow-2"));
+    assert_eq!(recommend(16000, 8188, 16), ("parakeet-ultra", "edit-ow-4"));
 }

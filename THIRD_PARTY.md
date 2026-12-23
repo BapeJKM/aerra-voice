@@ -4,6 +4,8 @@ The following list covers Rust packages reported by Cargo for the selected deskt
 
 The list excludes separately downloaded models, drivers and native tools. See the [Windows build notes](src-tauri/README.md), [llama.cpp license](src-tauri/LICENSE-llama.cpp) and [Geist font license](ui/fonts/Geist-LICENSE.txt). The keyboard layout data and the Silero VAD weights that ship with the app are listed in [layout-NOTICE.txt](src-tauri/data/layout-NOTICE.txt). The Windows build includes a [patched sherpa-onnx library](src-tauri/sherpa/README.md) (Apache-2.0). Other model weights are downloaded separately and are subject to their publishers' licenses.
 
+The keyboard and knob sounds are recordings under CC BY 4.0, MIT and CC0. Their authors are named in [CREDITS.md](ui/js/sounds/CREDITS.md).
+
 | Package | Version | Declared license |
 | --- | --- | --- |
 | adler2 | 2.0.1 | 0BSD OR MIT OR Apache-2.0 |

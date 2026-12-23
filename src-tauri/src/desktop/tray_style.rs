@@ -23,6 +23,15 @@ use windows_sys::{
     },
 };
 
+// Logical pixels at 96 DPI. Measurement and painting must reserve the same gutters.
+const FONT_HEIGHT: i32 = 12;
+const ROW_HEIGHT: i32 = 28;
+const TEXT_INSET: i32 = 20;
+/// Cut off all around by the rounded shape.
+const FRAME: i32 = 2;
+/// Free space between the visible menu and the side of the screen, as other flyouts of Windows leave.
+const EDGE_GAP: i32 = 12;
+
 static DARK: AtomicBool = AtomicBool::new(false);
 thread_local! {
     static SHAPING: Cell<bool> = const { Cell::new(false) };
@@ -84,6 +93,30 @@ fn scale(px: i32, dpi: i32) -> i32 {
     (px * dpi + 48) / 96
 }
 
+/// Where a menu of this width starts so that `gap` stays free on both sides. A menu too wide for that
+/// keeps the place Windows gave it.
+fn off_the_edge(x: i32, width: i32, left: i32, right: i32, gap: i32) -> i32 {
+    if width + 2 * gap > right - left { x } else { x.clamp(left + gap, right - gap - width) }
+}
+
+/// Windows puts a menu that does not fit right against the side of the screen. Called while it is placed,
+/// before it is painted. Submenus follow, they are placed from the window above them.
+unsafe fn leave_gap(hwnd: HWND, pos: &WINDOWPOS, dpi: i32) {
+    let mut at = RECT::default();
+    let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+    if pos.flags & SWP_NOMOVE != 0 && pos.flags & SWP_NOSIZE != 0
+        || GetWindowRect(hwnd, &mut at) == 0
+        || at.right - at.left <= scale(4 * FRAME, dpi)
+        || GetMonitorInfoW(MonitorFromRect(&at, MONITOR_DEFAULTTONEAREST), &mut monitor) == 0 {
+        return;
+    }
+    let work = monitor.rcWork;
+    let x = off_the_edge(at.left, at.right - at.left, work.left, work.right, scale(EDGE_GAP - FRAME, dpi));
+    if x != at.left {
+        SetWindowPos(hwnd, null_mut(), x, at.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
 impl Popup {
     unsafe fn open(hwnd: HWND, menu: HMENU, first: usize) -> Option<Self> {
         let count = GetMenuItemCount(menu);
@@ -134,7 +167,7 @@ impl Popup {
             rows: Vec::new(),
             brush: CreateSolidBrush(if dark { 0x202020 } else { 0xfafafa }),
             font: CreateFontW(
-                -px(14),
+                -px(FONT_HEIGHT),
                 0,
                 0,
                 0,
@@ -195,9 +228,9 @@ impl Popup {
                 );
             }
             let height = if separator {
-                px(15)
+                px(17)
             } else {
-                px(34).max(rect.bottom + px(10))
+                px(ROW_HEIGHT).max(rect.bottom + px(8))
             };
             popup.rows.push(Row {
                 text,
@@ -207,7 +240,7 @@ impl Popup {
                 width: if separator {
                     0
                 } else {
-                    (rect.right + px(52)).max(px(168)) as u32
+                    (rect.right + 2 * px(TEXT_INSET) + px(4)).max(px(168)) as u32
                 },
                 height: height as u32,
             });
@@ -315,11 +348,11 @@ impl Popup {
             let flags = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS;
             if row.checked {
                 let mut check = area;
-                check.left += px(7);
+                check.left += px(5);
                 DrawTextW(dc, w!("✓"), 1, &mut check, flags);
             }
-            area.left += px(24);
-            area.right -= px(24);
+            area.left += px(TEXT_INSET);
+            area.right -= px(TEXT_INSET);
             DrawTextW(
                 dc,
                 row.text.as_ptr(),
@@ -345,22 +378,25 @@ impl Drop for Popup {
 }
 
 // Native popup windows paint a separate light non-client frame outside the
-// owner-drawn rows. Clip it on resize, keeping Windows navigation and placement.
+// owner-drawn rows. Clip it on resize and keep it off the side of the screen. Navigation stays native.
 unsafe extern "system" fn shape_menu(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if code >= 0 && lp != 0 && !SHAPING.with(Cell::get) {
         let msg = &*(lp as *const CWPSTRUCT);
         if msg.message == WM_WINDOWPOSCHANGED && msg.lParam != 0 {
             let pos = &*(msg.lParam as *const WINDOWPOS);
             let mut class = [0u16; 32];
-            if pos.flags & SWP_NOSIZE == 0
-                && GetClassNameW(msg.hwnd, class.as_mut_ptr(), class.len() as i32) == 6
+            if GetClassNameW(msg.hwnd, class.as_mut_ptr(), class.len() as i32) == 6
                 && class[..6].iter().copied().eq("#32768".encode_utf16())
             {
                 let dpi = OPEN.with(|s| s.try_borrow().ok()?.last().map(|p| p.dpi));
                 if let Some(dpi) = dpi {
-                    let inset = scale(2, dpi);
+                    // SetWindowPos sends the same message again.
+                    SHAPING.with(|busy| busy.set(true));
+                    leave_gap(msg.hwnd, pos, dpi);
+                    SHAPING.with(|busy| busy.set(false));
+                    let inset = scale(FRAME, dpi);
                     let diameter = scale(18, dpi);
-                    if pos.cx > diameter + 2 * inset && pos.cy > 2 * inset {
+                    if pos.flags & SWP_NOSIZE == 0 && pos.cx > diameter + 2 * inset && pos.cy > 2 * inset {
                         let region = CreateRoundRectRgn(
                             inset,
                             inset,
@@ -466,6 +502,14 @@ unsafe extern "system" fn handle(
 }
 
 #[test]
+fn compact_menu_scales_with_monitor_dpi() {
+    assert_eq!(scale(ROW_HEIGHT, 115), 34);
+    assert_eq!(scale(FONT_HEIGHT, 115), 14);
+    assert_eq!(scale(TEXT_INSET, 115), 24);
+    assert_eq!(scale(ROW_HEIGHT, 192), 56);
+}
+
+#[test]
 fn popup_restores_items_for_repeated_opening() {
     unsafe {
         let menu = CreatePopupMenu();
@@ -477,11 +521,77 @@ fn popup_restores_items_for_repeated_opening() {
             assert_eq!(popup.rows.len(), 2);
             assert!(popup.rows[0].checked);
             assert_eq!(String::from_utf16_lossy(&popup.rows[0].text), "Settings");
-            assert!(popup.rows[0].height >= 34);
+            assert!(popup.rows[0].height >= scale(ROW_HEIGHT, popup.dpi) as u32);
+            assert!(popup.rows[1].height < popup.rows[0].height);
             popup.restore();
             assert_eq!(GetMenuItemID(menu, 0), 42);
             assert_eq!(GetMenuStringW(menu, 0, null_mut(), 0, MF_BYPOSITION), 11);
         }
         DestroyMenu(menu);
     }
+}
+
+#[test]
+fn a_menu_keeps_a_gap_to_the_side_of_the_screen() {
+    assert_eq!(off_the_edge(1600, 340, 0, 1920, 10), 1570);
+    assert_eq!(off_the_edge(1580, 340, 0, 1920, 10), 1570);
+    assert_eq!(off_the_edge(900, 340, 0, 1920, 10), 900);
+    assert_eq!(off_the_edge(-1920, 340, -1920, 0, 10), -1910);
+    assert_eq!(off_the_edge(0, 340, 0, 350, 10), 0);
+}
+
+/// Opens the real menu with a submenu in the lower right corner, on a desktop nobody sees.
+#[test]
+fn windows_places_the_real_menu_with_the_gap() {
+    use windows_sys::Win32::System::StationsAndDesktops::{CloseDesktop, CreateDesktopW, SetThreadDesktop};
+    thread_local! { static SEEN: RefCell<Vec<RECT>> = const { RefCell::new(Vec::new()) }; }
+    unsafe extern "system" fn see(hwnd: HWND, _: LPARAM) -> i32 {
+        let mut class = [0u16; 32];
+        let len = GetClassNameW(hwnd, class.as_mut_ptr(), 32) as usize;
+        if IsWindowVisible(hwnd) != 0 && class[..len].iter().copied().eq("#32768".encode_utf16()) {
+            let mut at = RECT::default();
+            GetWindowRect(hwnd, &mut at);
+            SEEN.with(|s| s.borrow_mut().push(at));
+        }
+        1
+    }
+    unsafe extern "system" fn tick(hwnd: HWND, _: u32, id: usize, _: u32) {
+        KillTimer(hwnd, id);
+        if id == 1 {
+            // Down to the submenu, and into it.
+            for key in [0x26, 0x27] { PostMessageW(hwnd, WM_KEYDOWN, key, 0); }
+            SetTimer(hwnd, 2, 600, Some(tick));
+        } else {
+            EnumThreadWindows(GetCurrentThreadId(), Some(see), 0);
+            EndMenu();
+        }
+    }
+    std::thread::spawn(|| unsafe {
+        let desktop = CreateDesktopW(w!("aerra-tray-test"), null_mut(), null_mut(), 0, 0x1000_0000, null_mut());
+        assert!(!desktop.is_null());
+        assert_ne!(SetThreadDesktop(desktop), 0);
+        let hwnd = CreateWindowExW(0, w!("STATIC"), w!(""), WS_POPUP, 0, 0, 1, 1, null_mut(), null_mut(), null_mut(), null_mut());
+        assert!(!hwnd.is_null());
+        assert_ne!(SetWindowSubclass(hwnd, Some(handle), 1, 0), 0);
+        let (menu, sub) = (CreatePopupMenu(), CreatePopupMenu());
+        for i in 1..6 { AppendMenuW(sub, MF_STRING, 100 + i, w!("Microphone of the headset")); }
+        for i in 1..6 { AppendMenuW(menu, MF_STRING, i, w!("A row of the tray menu")); }
+        AppendMenuW(menu, MF_POPUP, sub as usize, w!("Microphone"));
+        let mut monitor = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        GetMonitorInfoW(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), &mut monitor);
+        let work = monitor.rcWork;
+        SetTimer(hwnd, 1, 300, Some(tick));
+        TrackPopupMenu(menu, TPM_BOTTOMALIGN, work.right - 60, work.bottom - 40, 0, hwnd, null_mut());
+        let seen = SEEN.with(|s| s.borrow().clone());
+        let (mut dpi, mut y) = (96, 96);
+        GetDpiForMonitor(MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY), MDT_EFFECTIVE_DPI, &mut dpi, &mut y);
+        println!("screen {} dpi {dpi} menus {:?}", work.right, seen.iter().map(|r| (r.left, r.top, r.right, r.bottom)).collect::<Vec<_>>());
+        assert_eq!(seen.len(), 2, "the menu and its submenu");
+        let most = work.right - scale(EDGE_GAP - FRAME, dpi as i32);
+        assert_eq!(seen.iter().map(|r| r.right).max(), Some(most));
+        assert!(seen.iter().all(|r| r.left > work.left));
+        DestroyMenu(menu);
+        DestroyWindow(hwnd);
+        CloseDesktop(desktop);
+    }).join().unwrap();
 }

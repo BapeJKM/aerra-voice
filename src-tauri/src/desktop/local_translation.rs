@@ -125,6 +125,22 @@ fn run(
     cancel: &AtomicBool,
     expired: impl Fn() -> bool,
 ) -> Result<Translation> {
+    run_shown(context, editor, store, t, text, source, target, cancel, expired, &mut |_| {})
+}
+
+/// `show` gets every finished piece with the space or line break after it.
+fn run_shown(
+    context: Option<&str>,
+    editor: &Mutex<Editor>,
+    store: &ModelStore,
+    t: &Translate,
+    text: &str,
+    source: Option<&str>,
+    target: &str,
+    cancel: &AtomicBool,
+    expired: impl Fn() -> bool,
+    show: &mut dyn FnMut(&str),
+) -> Result<Translation> {
     let check = || {
         if cancel.load(Ordering::Acquire) {
             Err("cancelled")
@@ -157,8 +173,9 @@ fn run(
         result.text = text.into();
         return Ok(result);
     }
-    // Bound input even for byte-fallback tokens. Keep paragraph boundaries and do not
-    // publish a partial translation if a later request fails or the user cancels.
+    // Bound input even for byte-fallback tokens. Keep paragraph boundaries. A later failure
+    // or a cancel is an error: only `show` has seen the pieces before it.
+    let mut shown = 0;
     for line in text.split_inclusive('\n') {
         let mut rest = line.trim();
         while !rest.is_empty() {
@@ -192,9 +209,13 @@ fn run(
             if !rest.is_empty() {
                 result.text.push(' ');
             }
+            show(&result.text[shown..]);
+            shown = result.text.len();
         }
         if line.ends_with('\n') {
             result.text.push('\n');
+            show("\n");
+            shown = result.text.len();
         }
     }
     check()?;
@@ -253,6 +274,29 @@ impl Core {
             cancel,
             expired,
         )
+    }
+
+    /// The Translate window's translation: the text is shown while it is being written.
+    pub(super) fn translate_shown(
+        &self,
+        text: &str,
+        t: &Translate,
+        source: Option<&str>,
+        target: &str,
+        cancel: &AtomicBool,
+        session: u64,
+        show: translate::Show,
+    ) -> Result<Translation> {
+        if t.local_model.is_some() {
+            let mut piece = |s: &str| {
+                let _ = show(translate::Arrived::Text(s));
+            };
+            run_shown(None, &self.translator, &self.models, t, text, source, target, cancel, || false, &mut piece)
+        } else if text.encode_utf16().count() > crate::selection::MAX_CHARS {
+            translate::translate_in_session(text, t, source, target, false, cancel, Some(session))
+        } else {
+            translate::translate_shown(text, t, source, target, cancel, show)
+        }
     }
 
     pub(super) fn translate_input(

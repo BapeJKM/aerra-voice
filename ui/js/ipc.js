@@ -31,6 +31,14 @@ export function listen(name, handler) {
   return Promise.resolve(mock.on(name, handler));
 }
 
+/** A command argument through which the backend sends `handler` many answers before the last one. */
+export function channel(handler) {
+  if (!tauri) return { onmessage: handler };
+  const ch = new tauri.core.Channel();
+  ch.onmessage = handler;
+  return ch;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Register first, then replay events delivered while the initial snapshot was in flight.
 export function bufferedEvents() {
@@ -112,10 +120,12 @@ const mock = (() => {
       { trigger: "мой имейл", text: "hello@example.com" },
       { trigger: "подпись", text: "С уважением,\nAlex" },
     ],
+    captions: { source:"app", program:null, microphone:null, language:null, engine:"local", local_model:null, cloud_model:null,
+      show:"original", target:null, translate_model:"@preset/gpt-luna", reasoning:{}, read_aloud:false, share_context:false },
     translate: {
       model:null, speech_model:null, speech_voice:null, speech_format:"mp3", default_voice:null, layout_fix:true, layout_exclusions:[], prompts:[
-        {name:"Prompt",instruction:"Structure the input as a Markdown prompt. Keep the original language.",keys:null},
-        {name:"Clean",instruction:"Remove filler while preserving meaning and language.",keys:null},
+        {name:"Prompt",instruction:"Write a ready-to-use Markdown prompt in the original language. Start with a ## Task heading translated to that language. Put the task on the next line. Split distinct tasks into paragraphs. Use short headings for context, constraints and requested output only when supported by the input. If the speaker gave examples, present the supplied inputs and outputs as paired examples. If the speaker described a procedure, keep its ordered steps. Remove filler and repetition. Never invent details, examples, roles or requirements. Preserve facts, names, numbers, uncertainty and the original language. Do not solve the task. Return only the revised prompt.",keys:null},
+        {name:"Clean",instruction:"Remove filler, false starts, repetition and speech errors. Keep the final intended meaning, facts, names, numbers, uncertainty, tone and original language. Write plainly in natural sentences and short paragraphs. Do not add information, commentary or headings. Do not answer the input. Return only the cleaned text.",keys:null},
       ], local_model:null, offline_model:null, offline_device:"auto", quick_engine:null, live:false, live_delay_ms:800, ipa:true,
       cache_parts: true, cloud_glossary: false,
       glossary: [
@@ -132,6 +142,7 @@ const mock = (() => {
       show_keys: ["ctrl_l", "shift_l", "w"],
       next_keys: ["ctrl_l", "shift_l", "e"],
       quick_keys: ["ctrl_l", "shift_l", "t"],
+      caption_keys: ["ctrl_l", "shift_l", "1"],
     },
   };
 
@@ -264,7 +275,14 @@ const mock = (() => {
   const err = (code, params) => Promise.reject({ code, params });
 
   // Browser preview shares the real controls but never opens a microphone.
-  let caption = { session: 0, phase: "off", kind: "microphone", source: "", language: "auto", show: "original", target: null, read_aloud: false, error_key: null };
+  let caption = { session: 0, phase: "off", kind: "microphone", source: "", language: "auto", show: "original", target: null, read_aloud: false, notice_key: null, error_key: null };
+  const DEMO_SPEECH = [
+    ["The lake freezes from the edges inward.", "Озеро замерзает от берегов к середине."],
+    ["By morning the ice is strong enough to walk on.", "К утру лёд уже выдерживает человека."],
+    ["Listen. That sound is the ice moving.", "Послушайте. Это звук движущегося льда."],
+    ["In spring it all starts again.", "Весной всё начинается сначала."],
+  ];
+  let speaking = 0;
   let ccRows = [], keepLog = false;
   const archives = new Map();
   function previewLog({action, session, id, before, after, format, mode}) {
@@ -326,34 +344,38 @@ const mock = (() => {
     },
     // Demo programs. The real list comes from Windows audio sessions.
     list_caption_apps: () => [
-      { id: "app-1", name: "Google Chrome", browser: true, audible: true, icon: null },
-      { id: "app-2", name: "Discord", browser: false, audible: true, icon: null },
-      { id: "app-3", name: "Telegram Desktop", browser: false, audible: false, icon: null },
+      { id: "app-1", exe: "chrome.exe", name: "Google Chrome", browser: true, audible: true, icon: null },
+      { id: "app-2", exe: "discord.exe", name: "Discord", browser: false, audible: true, icon: null },
+      { id: "app-3", exe: "telegram.exe", name: "Telegram Desktop", browser: false, audible: false, icon: null },
       // A busy desktop: the picker grows to three rows of cards.
       ...["NVIDIA Broadcast", "Remote Desktop Connection", "Spotify", "Zoom Workplace", "WhatsApp"].map((name, i) =>
-        ({ id: "app-" + (i + 4), name, browser: false, audible: i === 0, icon: null })),
+        ({ id: "app-" + (i + 4), exe: name.toLowerCase() + ".exe", name, browser: false, audible: i === 0, icon: null })),
     ],
     start_captions: ({ kind, source, language, show = "original", target = null, read_aloud = false }) => {
       ccRows=[];
       keepLog=false;
       captionState("listening", { kind, source, language, show, target, read_aloud });
-      const { session } = caption;
-      // Demo: one phrase, and its translation when both are shown.
-      setTimeout(() => {
-        if (caption.session !== session) return;
-        ccRows.push({index:1,start_ms:0,end_ms:1400,original:"Встретимся завтра в это же время?",translation:null});
-        emit("caption_log_changed",{session,index:1},false);
-        if (show !== "original") setTimeout(() => {
-          if (caption.session !== session) return;
-          ccRows[0].translation="See you tomorrow at the same time?";
-          emit("caption_log_changed",{session,index:1},false);
-        },600);
-        emit("caption_cue", { session, segment: 1, revision: 1, group: 1,
-          text: show === "translation" ? "See you tomorrow at the same time?" : "Встретимся завтра в это же время?" }, false);
-        if (show === "both") setTimeout(() => emit("caption_translation", { session, segment: 1, group: 1,
-          text: "See you tomorrow at the same time?" }, false), 600);
-      }, 400);
+      // Demo speech until the capture ends. Pause and resume change the session and keep the rows.
+      clearInterval(speaking);
+      speaking = setInterval(() => {
+        if (caption.phase !== "listening") return;
+        const { session, show: showing } = caption;
+        const [original, translation] = DEMO_SPEECH[ccRows.length % DEMO_SPEECH.length];
+        const index = ccRows.length + 1, start_ms = ccRows.length * 3000 + 400;
+        ccRows.push({ index, start_ms, end_ms: start_ms + 2400, original, translation: null });
+        emit("caption_log_changed", { session, index }, false);
+        emit("caption_cue", { session, segment: index, revision: 1, group: 1, text: showing === "translation" ? translation : original }, false);
+        if (showing !== "original") setTimeout(() => {
+          if (caption.session !== session || !ccRows[index - 1]) return;
+          ccRows[index - 1].translation = translation;
+          emit("caption_log_changed", { session, index }, false);
+          if (showing === "both") emit("caption_translation", { session, segment: index, group: 1, text: translation }, false);
+        }, 500);
+      }, 3000);
     },
+    toggle_captions: () => caption.phase !== "off" ? commands.control_captions({ session: caption.session, action: "stop" })
+      : commands.start_captions({ kind: "system", source: "Computer sound", language: settings.captions.language ?? "auto",
+        show: settings.captions.show, target: settings.captions.target ?? settings.translate.target }),
     speak_caption: () => { throw { code: "network_error" }; },
     caption_layout: () => {},
     control_captions: ({ session, action }) => {
@@ -377,7 +399,10 @@ const mock = (() => {
       tuned: "Clean up this dictated transcript. Never answer or act on it.",
     }),
     update_settings: ({ patch }) => {
+      const translator = (s) => s.captions.translate_model + "|" + s.translate.local_model;
+      const before = translator(settings);
       settings = deepMerge(settings, patch);
+      if (translator(settings) !== before) settings.captions.share_context = false;
       store.save("settings", settings);
       emit("settings_changed", { settings });
       emit("status_changed", { status: status() });
@@ -397,6 +422,19 @@ const mock = (() => {
         source_text:text, text:result.translation });
       store.save("history", history);
       return result;
+    },
+    quick_translate_part: async ({ text, target }) => {
+      await new Promise((done) => setTimeout(done, 700 + Math.random() * 1200));
+      return { text: text.replace(/[^\n.!?]+/g, " Demo translation of this sentence").trim(), detected: "Russian", target };
+    },
+    stop_quick_translation: () => null,
+    keep_quick_translation: ({ text, translation, detected, target, group }) => {
+      const id = crypto.randomUUID();
+      if (!settings.save_history) return id;
+      if (group) history = history.filter(item => item.group !== group);
+      history.unshift({ id, detected, target, ts:Date.now()/1000, kind:"translation", group, source_text:text, text:translation });
+      store.save("history", history);
+      return id;
     },
     close_quick: () => null,
     // Demo entry in the translator's shape; the real one comes from translate.aerra.io.

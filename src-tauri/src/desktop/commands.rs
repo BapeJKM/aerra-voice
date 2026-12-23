@@ -200,6 +200,8 @@ pub async fn check_api_key(provider: Provider) -> IpcResult<KeyCheck> {
             Ok(_) => "key_ok",
             Err("invalid_key") => "invalid_key",
             Err("key_missing") => "key_missing",
+            Err("balance_empty") => "balance_empty",
+            Err("rate_limited") => "rate_limited",
             Err(_) => "network_error",
         };
         Ok(KeyCheck {
@@ -392,7 +394,7 @@ pub(super) fn speech_response(
         .map_err(Into::into)
 }
 
-/// Quick-translate window: `{ translation, detected, target }`.
+/// Quick-translate window: `{ id, translation, detected, target }`. `on_text` gets the text as it is written.
 #[tauri::command]
 pub async fn quick_translate(
     core: AppCore<'_>,
@@ -400,13 +402,59 @@ pub async fn quick_translate(
     source: Option<String>,
     target: Option<String>,
     group: Option<String>,
+    id: Option<String>,
+    on_text: tauri::ipc::Channel<String>,
 ) -> IpcResult<Value> {
     let core = Arc::clone(core.inner());
     let session = crate::translate::part_session();
     let settings = core.settings();
+    let cancel = core.quick_request(id);
     blocking(move || {
-        core.quick_translate(&text, source.as_deref(), target.as_deref(), group, session, settings)
+        let show = |text: &str| { let _ = on_text.send(text.to_owned()); };
+        core.quick_translate(&text, source.as_deref(), target.as_deref(), group, session, settings, cancel, show)
             .map_err(Into::into)
+    })
+    .await
+}
+
+/// One part of a long text in the Translate window: `{ text, detected, target }`.
+#[tauri::command]
+pub async fn quick_translate_part(
+    core: AppCore<'_>,
+    text: String,
+    source: Option<String>,
+    target: String,
+    context: Option<Value>,
+    fresh: Option<bool>,
+    id: String,
+) -> IpcResult<Value> {
+    let core = Arc::clone(core.inner());
+    let session = crate::translate::part_session();
+    let cancel = core.quick_request(Some(id));
+    blocking(move || {
+        core.quick_part(&text, source.as_deref(), &target, context, fresh.unwrap_or(false), session, &cancel).map_err(Into::into)
+    })
+    .await
+}
+
+/// Ends a request of the Translate window whose answer is no longer needed.
+#[tauri::command]
+pub fn stop_quick_translation(core: AppCore<'_>, id: String) { core.stop_quick(&id); }
+
+/// History entry of a text that was translated in parts. Returns its id.
+#[tauri::command]
+pub async fn keep_quick_translation(
+    core: AppCore<'_>,
+    text: String,
+    translation: String,
+    target: String,
+    detected: Option<String>,
+    group: Option<String>,
+) -> IpcResult<String> {
+    let core = Arc::clone(core.inner());
+    blocking(move || {
+        crate::selection::check_translation(&text)?;
+        Ok(core.keep_quick(translation, text, target, detected, group, None, &core.settings()))
     })
     .await
 }

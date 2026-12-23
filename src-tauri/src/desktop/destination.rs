@@ -8,6 +8,12 @@ pub(super) struct Destination {
     window: Option<usize>,
     #[cfg(windows)]
     field: Option<win::Field>,
+    /// Clicks and navigation keys in the window at the start, when Windows reports them.
+    #[cfg(windows)]
+    epoch: Option<usize>,
+    /// Why the last paste was refused, for the log.
+    #[cfg(windows)]
+    refused: std::sync::Arc<std::sync::Mutex<Option<&'static str>>>,
     #[cfg(windows)]
     pub ticket: Option<super::corrections::Ticket>,
     #[cfg(windows)]
@@ -23,7 +29,11 @@ impl Destination {
             #[cfg(windows)]
             _watch: window.map(|_| super::navigation::Watch::begin()),
             #[cfg(windows)]
+            epoch: window.and_then(super::navigation::stamp),
+            #[cfg(windows)]
             field: window.and_then(win::Field::capture),
+            #[cfg(windows)]
+            refused: Default::default(),
             #[cfg(windows)]
             ticket: None,
             #[cfg(windows)]
@@ -77,6 +87,27 @@ impl Destination {
             .is_some_and(|(old, now)| old.continues(now, previous))
     }
 
+    /// Whether the text may go in. A program that does not describe its fields, or answers too late,
+    /// is not a reason to withhold the user's words. A click or a navigation key is: the same field
+    /// can belong to another chat by then.
+    #[cfg(windows)]
+    fn accepts(&self) -> bool {
+        let touched = |window| super::navigation::stamp(window) != self.epoch;
+        let verdict = match (&self.field, self.window) {
+            (Some(field), Some(window)) => field.verdict(self.epoch.is_some(), &|| touched(window)),
+            (None, Some(window)) => win::verdict(true, self.epoch.is_some(), touched(window), win::Seen::Unknown),
+            _ => Ok(()),
+        };
+        *self.refused.lock().unwrap_or_else(|e| e.into_inner()) = verdict.err();
+        verdict.is_ok()
+    }
+
+    /// Why the last paste was refused, for the log. Never asks the program again.
+    #[cfg(windows)]
+    pub fn refusal(&self) -> Option<&'static str> {
+        self.refused.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+
     pub fn paste(
         &self,
         owner: usize,
@@ -88,7 +119,8 @@ impl Destination {
     ) -> Result<bool, &'static str> {
         #[cfg(windows)]
         {
-            let verify = || self.field.as_ref().is_some_and(win::Field::matches);
+            let _ = self.refusal();
+            let verify = || self.accepts();
             let mut original = inject::clipboard_sequence();
             with_fallback(text, hint, |candidate, contextual| {
                 let permission = contextual.then_some(&valid as &dyn Fn() -> bool);
@@ -133,6 +165,7 @@ impl Destination {
             edit,
             cancel,
             #[cfg(windows)]
+            // Strict: selecting and copying the draft sends Ctrl+C, which stops a program in a terminal.
             &|| field.matches() && valid(),
         )
     }
@@ -247,7 +280,36 @@ mod win {
 
     struct Check {
         previous: Option<String>,
-        reply: mpsc::Sender<bool>,
+        reply: mpsc::Sender<Seen>,
+    }
+
+    /// What the program says about its focused field.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub(super) enum Seen {
+        Same,
+        Other,
+        Password,
+        /// No answer in time, or nothing recognizable as a text field.
+        Unknown,
+    }
+
+    /// `child`: the same native input window. `watched`: Windows reports clicks and keys to us.
+    /// `touched`: a click or a navigation key since the start.
+    pub(super) fn verdict(child: bool, watched: bool, touched: bool, seen: Seen) -> Result<(), &'static str> {
+        match seen {
+            _ if !child => Err("field_window_changed"),
+            Seen::Password => Err("field_password"),
+            Seen::Other => Err("field_changed"),
+            _ if touched => Err("field_touched"),
+            Seen::Same => Ok(()),
+            Seen::Unknown if watched => Ok(()),
+            // Nobody can exclude a click then, and the program does not say where the focus is.
+            Seen::Unknown => Err("field_unknown"),
+        }
+    }
+
+    fn password(element: &IUIAutomationElement) -> bool {
+        unsafe { element.CurrentIsPassword().is_ok_and(|v| v.as_bool()) }
     }
 
     #[derive(Clone)]
@@ -436,20 +498,32 @@ mod win {
                     let ui: IUIAutomation = unsafe {
                         CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).ok()?
                     };
-                    let original = focused(&ui).filter(safe)?;
-                    if started.elapsed() > WAIT {
-                        return None;
-                    }
-                    let before = offset(&original);
+                    let first = focused(&ui);
+                    let secret = first.as_ref().is_some_and(password);
+                    let original = first.filter(safe).filter(|_| started.elapsed() <= WAIT);
+                    let before = original.as_ref().and_then(offset);
                     for check in rx {
-                        let same = focused(&ui).filter(safe).is_some_and(|current| unsafe {
-                            ui.CompareElements(&original, &current)
-                                .is_ok_and(|v| v.as_bool())
-                                && check.previous.as_deref().is_none_or(|previous| {
-                                    follows(&current, before, previous).is_some()
-                                })
-                        });
-                        check.reply.send(same).ok()?;
+                        let seen = match focused(&ui) {
+                            _ if secret => Seen::Password,
+                            Some(current) if password(&current) => Seen::Password,
+                            Some(current) if safe(&current) => match &original {
+                                Some(original) => unsafe {
+                                    match ui.CompareElements(original, &current) {
+                                        Ok(same) if same.as_bool() => {
+                                            if check.previous.as_deref().is_none_or(|previous| {
+                                                follows(&current, before, previous).is_some()
+                                            }) { Seen::Same } else { Seen::Other }
+                                        }
+                                        Ok(_) => Seen::Other,
+                                        Err(_) => Seen::Unknown,
+                                    }
+                                },
+                                None => Seen::Unknown,
+                            },
+                            _ => Seen::Unknown,
+                        };
+                        // The other side may have stopped waiting. Later checks still need this worker.
+                        let _ = check.reply.send(seen);
                     }
                     Some(())
                 })
@@ -461,15 +535,25 @@ mod win {
             })
         }
 
-        fn same_element(&self, previous: Option<String>) -> bool {
+        fn look(&self, previous: Option<String>) -> Seen {
             let (tx, rx) = mpsc::channel();
-            self.requests
-                .send(Check {
-                    previous,
-                    reply: tx,
-                })
-                .is_ok()
-                && rx.recv_timeout(WAIT).unwrap_or(false)
+            // The worker is gone when Windows has no UI Automation for it.
+            if self.requests.send(Check { previous, reply: tx }).is_err() {
+                return Seen::Unknown;
+            }
+            rx.recv_timeout(WAIT).unwrap_or(Seen::Unknown)
+        }
+
+        fn same_element(&self, previous: Option<String>) -> bool {
+            self.look(previous) == Seen::Same
+        }
+
+        pub(super) fn verdict(&self, watched: bool, touched: &dyn Fn() -> bool) -> Result<(), &'static str> {
+            let seen = self.look(None);
+            // Read after the answer, which can take a while. `epoch` is judged by `touched`.
+            let child = Native::read(self.native.window)
+                .is_none_or(|now| Native { epoch: self.native.epoch, ..now } == self.native);
+            verdict(child, watched, touched(), seen)
         }
 
         pub(super) fn same_input(&self, current: &Self) -> bool {
@@ -601,6 +685,55 @@ mod win {
                 };
                 println!("target={allowed}");
             }
+        }
+
+        #[test]
+        fn only_a_proven_change_refuses_the_text() {
+            // Without the mouse hook the same field is still proof enough, an unknown one is not.
+            assert_eq!(super::verdict(true, false, false, Seen::Same), Ok(()));
+            assert_eq!(super::verdict(true, false, false, Seen::Unknown), Err("field_unknown"));
+            let verdict = |child, touched, seen| super::verdict(child, true, touched, seen);
+            assert_eq!(verdict(true, false, Seen::Same), Ok(()));
+            // Chrome or an Electron program that did not answer in time.
+            assert_eq!(verdict(true, false, Seen::Unknown), Ok(()));
+            // A chat program keeps one field for all chats: after a click it can be another chat.
+            assert_eq!(verdict(true, true, Seen::Same), Err("field_touched"));
+            assert_eq!(verdict(true, true, Seen::Unknown), Err("field_touched"));
+            assert_eq!(verdict(true, false, Seen::Password), Err("field_password"));
+            assert_eq!(verdict(true, false, Seen::Other), Err("field_changed"));
+            assert_eq!(verdict(false, false, Seen::Same), Err("field_window_changed"));
+        }
+
+        #[test]
+        fn a_program_without_a_known_text_field_still_gets_the_text() {
+            let native = Native { window: 0, process: 7, child: 10, epoch: Some(0) };
+            let field = Field::start(native, |_| None).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            assert_eq!(field.look(None), Seen::Unknown);
+            assert!(field.verdict(true, &|| false).is_ok());
+            // A reply nobody waits for does not end the worker.
+            let (tx, rx) = mpsc::channel();
+            drop(rx);
+            field.requests.send(Check { previous: None, reply: tx }).unwrap();
+            thread::sleep(Duration::from_millis(50));
+            assert!(field.requests.send(Check { previous: None, reply: mpsc::channel().0 }).is_ok());
+            // Reusing earlier text as context still needs proof.
+            assert!(!field.same_element(None));
+            assert!(!field.matches());
+            let window = 0x7a10;
+            navigation::available(true);
+            let start = || super::super::Destination {
+                window: Some(window), epoch: navigation::stamp(window), ..Default::default()
+            };
+            // Another test can interrupt every window at once, so a refused start is tried again.
+            let unknown = (0..20).map(|_| start()).find(|d| d.accepts()).expect("an untouched window");
+            assert!(unknown.refusal().is_none());
+            navigation::interrupt(window);
+            assert!(!unknown.accepts());
+            assert_eq!(unknown.refusal(), Some("field_touched"));
+            // Without the mouse hook a click cannot be excluded.
+            let blind = super::super::Destination { window: Some(window), ..Default::default() };
+            assert!(!blind.accepts());
         }
 
         #[test]

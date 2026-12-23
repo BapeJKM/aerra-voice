@@ -252,7 +252,9 @@ function showLangs(payload) {
 }
 
 function render(payload) {
-  box.classList.remove("manual");
+  box.classList.remove("manual", "fresh");
+  void box.offsetWidth;
+  box.classList.add("fresh");
   stopReading();
   current = payload;
   text.textContent = payload.translation;

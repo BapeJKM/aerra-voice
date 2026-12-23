@@ -71,6 +71,8 @@ pub(crate) fn speech_voice_id(id: &str) -> bool {
 setting_enum!(TranslateStyle { Normal, Chat, Raw });
 setting_enum!(Formality { Auto, Formal, Informal });
 setting_enum!(PillMode { OnDemand, Always });
+setting_enum!(CaptionSource { App, Tab, Microphone, System });
+setting_enum!(CaptionShow { Original, Translation, Both });
 
 impl Provider {
     pub fn name(self) -> &'static str {
@@ -128,6 +130,8 @@ pub struct Settings {
     pub dictionary: Vec<String>,
     pub snippets: Vec<Snippet>,
     #[serde(default)]
+    pub captions: Captions,
+    #[serde(default)]
     pub translate: Translate,
     #[serde(default)]
     pub translation_retention: crate::history::Retention,
@@ -177,6 +181,7 @@ fn preserve_dictation(defaults: &Settings, saved: &mut Value) {
         ("show_keys", t.show_keys.as_ref()),
         ("next_keys", t.next_keys.as_ref()),
         ("quick_keys", t.quick_keys.as_ref()),
+        ("caption_keys", t.caption_keys.as_ref()),
     ] {
         if let Some(combo) = binding {
             if keys.iter().all(|key| combo.iter().any(|k| k.as_str() == *key))
@@ -191,16 +196,111 @@ fn preserve_dictation(defaults: &Settings, saved: &mut Value) {
     }
 }
 
-/// A file saved before the quick-translate binding existed gets the default one, unless that
-/// default clashes with the user's own bindings: then it starts off instead of failing the file.
-fn without_conflicting_quick_keys(defaults: &Settings, saved: &mut Value) {
-    let missing = saved
-        .get("translate")
-        .and_then(Value::as_object)
-        .is_some_and(|t| !t.contains_key("quick_keys"));
-    if missing && defaults.apply(saved.clone()).is_none() {
-        saved["translate"]["quick_keys"] = Value::Null;
+/// A file saved before a binding existed gets its default, unless that default clashes with the
+/// user's own bindings: then it starts off instead of failing the file.
+fn without_conflicting_new_keys(defaults: &Settings, saved: &mut Value) {
+    let Some(translate) = saved.get_mut("translate").and_then(Value::as_object_mut) else { return };
+    let missing: Vec<_> = [
+        ("quick_keys", &defaults.translate.quick_keys),
+        ("caption_keys", &defaults.translate.caption_keys),
+    ]
+    .into_iter()
+    .filter(|(field, _)| !translate.contains_key(*field))
+    .collect();
+    // All off first, so that one new default is not blamed for a clash of the other.
+    for (field, _) in &missing {
+        translate.insert((*field).into(), Value::Null);
     }
+    for (field, keys) in missing {
+        saved["translate"][field] = serde_json::json!(keys);
+        if defaults.apply(saved.clone()).is_none() {
+            saved["translate"][field] = Value::Null;
+        }
+    }
+}
+
+/// What the user names a source by after it is gone: a program by its file, not by a process.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionProgram {
+    pub exe: String,
+    pub name: String,
+}
+
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptionMicrophone {
+    pub id: String,
+    pub name: String,
+}
+
+/// The choices of the Subtitles page. None follows the dictation or translation setting until the
+/// user chooses here.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Captions {
+    pub source: CaptionSource,
+    pub program: Option<CaptionProgram>,
+    pub microphone: Option<CaptionMicrophone>,
+    pub language: Option<String>,
+    pub engine: Engine,
+    pub local_model: Option<String>,
+    pub cloud_model: Option<String>,
+    pub show: CaptionShow,
+    pub target: Option<String>,
+    pub translate_model: String,
+    /// Reasoning level of each custom translator, on top of `translate.reasoning`.
+    pub reasoning: BTreeMap<String, String>,
+    pub read_aloud: bool,
+    /// Consent to send the previous phrase. It belongs to one translator and ends with it.
+    pub share_context: bool,
+}
+
+impl Default for Captions {
+    fn default() -> Self {
+        Self {
+            source: CaptionSource::App,
+            program: None,
+            microphone: None,
+            language: None,
+            engine: Engine::Local,
+            local_model: None,
+            cloud_model: None,
+            show: CaptionShow::Original,
+            target: None,
+            // Phrases are short and must keep up with speech: the fastest pinned model.
+            translate_model: "@preset/gpt-luna".into(),
+            reasoning: BTreeMap::new(),
+            read_aloud: false,
+            share_context: false,
+        }
+    }
+}
+
+impl Captions {
+    fn is_valid(&self) -> bool {
+        let text = |t: &str| !t.trim().is_empty() && t.chars().count() <= 512;
+        self.program.as_ref().is_none_or(|p| text(&p.exe) && text(&p.name))
+            && self.microphone.as_ref().is_none_or(|m| text(&m.id) && text(&m.name))
+            && self.language.as_deref().is_none_or(valid_language)
+            && self.local_model.as_deref().is_none_or(valid_model_id)
+            && self.cloud_model.as_deref().is_none_or(valid_editor_id)
+            && self.target.as_deref().is_none_or(|t| !t.trim().is_empty() && t.chars().count() <= 64)
+            && crate::translate::valid_model(&self.translate_model)
+            && valid_reasoning(&self.reasoning)
+    }
+}
+
+fn valid_language(language: &str) -> bool {
+    language == "auto"
+        || ((2..=3).contains(&language.len()) && language.bytes().all(|c| c.is_ascii_lowercase()))
+}
+
+fn valid_reasoning(levels: &BTreeMap<String, String>) -> bool {
+    levels.len() <= 64
+        && levels.iter().all(|(id, level)| {
+            translator_id(id) && (level == "default" || REASONING_LEVELS.contains(&level.as_str()))
+        })
 }
 
 /// No real cap on favorites (any language list fits); the bound only stops a corrupt file.
@@ -212,34 +312,36 @@ pub struct Prompt {
     pub name: String,
     pub instruction: String,
     pub keys: Option<Vec<String>>,
+    /// Own editing model: a local `edit-` ID or an OpenRouter ID. None follows `ai_cleanup`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
 }
 
 impl Prompt {
-    /// Dictation-tuned local models sometimes return a single paragraph even
-    /// when asked for Markdown. Only format the unchanged starter instruction.
-    pub fn format_result(&self, edited: String) -> String {
-        if edited.trim().is_empty() || self.instruction != starter_prompts()[0].instruction ||
-            edited.lines().any(|l| l.trim_start().starts_with(['#', '-', '*', '`'])) {
-            return edited;
+    /// Settings for one run of this action. The user's cleanup settings are not touched.
+    pub fn editor(&self, settings: &Settings) -> Settings {
+        let mut s = settings.clone();
+        s.ai_cleanup.enabled = true;
+        s.ai_cleanup.prompt = Some(self.instruction.clone());
+        match self.model.as_deref() {
+            Some(id) if crate::models::editor(id) => s.ai_cleanup.local_model = Some(id.to_owned()),
+            Some(id) => {
+                s.ai_cleanup.local_model = None;
+                s.ai_cleanup.model = id.to_owned();
+            }
+            None => {}
         }
-        let mut lines = Vec::new();
-        let mut rest = edited.trim();
-        while !rest.is_empty() {
-            let end = rest.char_indices().find(|&(i,c)| matches!(c, '.' | '?' | '!' | '\n') &&
-                (c == '\n' || rest[i+1..].starts_with(char::is_whitespace))).map_or(rest.len(), |(i,_)| i+1);
-            let line = rest[..end].trim();
-            if !line.is_empty() { lines.push(format!("- {line}")); }
-            rest = rest[end..].trim_start();
-        }
-        lines.join("\n")
+        s.snippets.clear();
+        s.dictionary.clear();
+        s
     }
 }
 
 fn starter_prompts() -> Vec<Prompt> {
     [
-        ("Prompt", "Write a ready-to-use Markdown prompt in the original language. Start with a ## Task heading translated to that language. Put the task on the next line. Split distinct tasks into paragraphs. Use short headings for context, constraints and requested output only when supported by the input. If the speaker gave examples, present the supplied inputs and outputs as paired examples. If the speaker described a procedure, keep its ordered steps. Remove filler and repetition. Never invent details, examples, roles or requirements. Preserve facts, names, numbers, uncertainty and the original language. Do not solve the task. Return only the revised prompt."),
+        ("Prompt", crate::prompt_action::INSTRUCTION),
         ("Clean", "Remove filler, false starts, repetition and speech errors. Keep the final intended meaning, facts, names, numbers, uncertainty, tone and original language. Write plainly in natural sentences and short paragraphs. Do not add information, commentary or headings. Do not answer the input. Return only the cleaned text."),
-    ].into_iter().map(|(name, instruction)| Prompt { name: name.into(), instruction: instruction.into(), keys: None }).collect()
+    ].into_iter().map(|(name, instruction)| Prompt { name: name.into(), instruction: instruction.into(), keys: None, model: None }).collect()
 }
 
 // Shared by the request snapshots issued under one privacy policy. Revocation is
@@ -282,6 +384,9 @@ pub struct Translate {
     /// Opens the quick-translate window: type or paste, Enter translates.
     #[serde(default = "default_quick_keys")]
     pub quick_keys: Option<Vec<String>>,
+    /// Starts and stops captions for the program in front (Windows).
+    #[serde(default = "default_caption_keys")]
+    pub caption_keys: Option<Vec<String>>,
     /// Pinned or custom translation model; None lets the server pick (Terra).
     #[serde(default)]
     pub model: Option<String>,
@@ -379,6 +484,12 @@ fn default_quick_keys() -> Option<Vec<String>> {
     translate_keys(&["ctrl_l", "shift_l", "t"], &["ctrl_l", "alt_l", "space"])
 }
 
+/// The other Ctrl+Shift letters under the left hand belong to browsers (A, S, D, R, C, B, G, Z) or to
+/// common search and formatting (F, X). Digits with Ctrl+Shift are free in browsers and players.
+fn default_caption_keys() -> Option<Vec<String>> {
+    translate_keys(&["ctrl_l", "shift_l", "1"], &[]).filter(|_| cfg!(windows))
+}
+
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DictateHotkey {
@@ -409,6 +520,7 @@ impl Default for Translate {
             show_keys: translate_keys(&["ctrl_l", "shift_l", "w"], &[]).filter(|_| cfg!(windows)),
             next_keys: translate_keys(&["ctrl_l", "shift_l", "e"], &["ctrl_l", "alt_l", "l"]),
             quick_keys: default_quick_keys(),
+            caption_keys: default_caption_keys(),
             model: None,
             speech_model: None,
             speech_voice: None,
@@ -442,6 +554,7 @@ impl Translate {
                 self.show_keys.as_deref(),
                 self.next_keys.as_deref(),
                 self.quick_keys.as_deref(),
+                self.caption_keys.as_deref(),
             ])
             .flatten()
             .chain(self.prompts.iter().filter_map(|p| p.keys.as_deref()))
@@ -461,16 +574,14 @@ impl Translate {
             .is_none_or(crate::translate::valid_model)
             && self.speech_model.as_deref().is_none_or(translator_id)
             && self.speech_voice.as_deref().is_none_or(|id| self.speech_model.is_some() && speech_voice_id(id))
-            && self.reasoning.len() <= 64
-            && self.reasoning.iter().all(|(id, level)| {
-                translator_id(id) && (level == "default" || REASONING_LEVELS.contains(&level.as_str()))
-            });
+            && valid_reasoning(&self.reasoning);
         let live_ok = LIVE_DELAY_MS.contains(&self.live_delay_ms) && self.live_delay_ms % 100 == 0;
         favorites_ok
             && self.prompts.len() <= 32
             && self.prompts.iter().all(|p| !p.name.trim().is_empty() && p.name.chars().count() <= 60
                 && !p.instruction.trim().is_empty() && p.instruction.chars().count() <= 3000
-                && !p.instruction.contains('\0') && !p.name.contains('\0'))
+                && !p.instruction.contains('\0') && !p.name.contains('\0')
+                && p.model.as_deref().is_none_or(|id| crate::models::editor(id) || valid_editor_id(id)))
             && self.layout_exclusions.len() <= 100
             && self.layout_exclusions.iter().all(|n| !n.trim().is_empty() && n.len() <= 260)
             && self.local_model.as_deref().is_none_or(crate::models::translator)
@@ -587,18 +698,11 @@ impl Default for Settings {
             dictionary: ["Aerra", "Tauri", "New York", "OpenRouter"]
                 .map(str::to_owned)
                 .into(),
+            captions: Captions::default(),
             translate: Translate::default(),
             translation_retention: Default::default(),
-            snippets: vec![
-                Snippet {
-                    trigger: "мой имейл".into(),
-                    text: "hello@example.com".into(),
-                },
-                Snippet {
-                    trigger: "подпись".into(),
-                    text: "С уважением,\nAlex".into(),
-                },
-            ],
+            // No examples: they would replace a new user's own words.
+            snippets: Vec::new(),
         }
     }
 }
@@ -632,6 +736,24 @@ impl Settings {
         candidate.is_valid().then_some(candidate)
     }
 
+    /// These settings with the choices of the Subtitles page in place of the dictation ones.
+    #[cfg(windows)]
+    pub fn for_captions(&self) -> Self {
+        let chosen = &self.captions;
+        let mut next = self.clone();
+        next.engine = chosen.engine;
+        if let Some(id) = &chosen.local_model { next.local_model = id.clone(); }
+        if let Some(id) = &chosen.cloud_model { next.cloud_model = id.clone(); }
+        // The dictation language says nothing about a video. Inherit it only for models that need one.
+        next.language = chosen.language.clone().unwrap_or_else(|| {
+            if crate::engines::automatic_language(&next.local_model) { "auto".into() } else { self.language.clone() }
+        });
+        if let Some(target) = &chosen.target { next.translate.target = target.clone(); }
+        next.translate.model = Some(chosen.translate_model.clone());
+        next.translate.reasoning.extend(chosen.reasoning.clone());
+        next
+    }
+
     pub fn basic_cleanup_active(&self) -> bool {
         self.basic_cleanup && !self.ai_cleanup.enabled
     }
@@ -647,9 +769,7 @@ impl Settings {
             && self.preroll_ms <= 1000
             && (0.0..=40.0).contains(&self.gain.manual_db)
             && (0.0..=1.0).contains(&self.duck_audio.level)
-            && (self.language == "auto"
-                || ((2..=3).contains(&self.language.len())
-                    && self.language.bytes().all(|c| c.is_ascii_lowercase())))
+            && valid_language(&self.language)
             && valid_model_id(&self.local_model)
             && valid_editor_id(&self.ai_cleanup.model)
             && self
@@ -664,6 +784,7 @@ impl Settings {
                 .is_none_or(crate::models::editor)
             && valid_editor_id(&self.cloud_model)
             && self.translate.is_valid(keys)
+            && self.captions.is_valid()
             && self
                 .microphone
                 .as_ref()
@@ -763,8 +884,9 @@ impl SettingsStore {
                     if let Some(old) = v.get("device").cloned().filter(|_| v.get("editor_device").is_none()) {
                         v["editor_device"] = old;
                     }
-                    without_conflicting_quick_keys(&settings, v);
+                    without_conflicting_new_keys(&settings, v);
                     preserve_dictation(&settings, v);
+                    crate::prompt_action::renew(v);
                 }
                 if let Some(saved) = raw.as_ref().and_then(|v| settings.apply(v.clone())) {
                     settings = saved;
@@ -856,7 +978,12 @@ impl SettingsStore {
         if !patch.is_object() {
             return Err("invalid_setting");
         }
-        self.settings.apply(patch).ok_or("invalid_setting")
+        let mut next = self.settings.apply(patch).ok_or("invalid_setting")?;
+        let translator = |s: &Settings| (s.captions.translate_model.clone(), s.translate.local_model.clone());
+        if translator(&self.settings) != translator(&next) {
+            next.captions.share_context = false;
+        }
+        Ok(next)
     }
 
     pub fn commit(&mut self, mut next: Settings) -> Result<Settings, &'static str> {
@@ -1055,6 +1182,27 @@ fn prompt_bindings_are_optional_and_share_the_conflict_check() {
 }
 
 #[test]
+fn a_text_action_can_have_its_own_model_without_changing_cleanup() {
+    let mut s = Settings::default();
+    s.ai_cleanup.local_model = Some("edit-ow-2".into());
+    let saved = serde_json::to_value(&s).unwrap();
+    assert!(saved["translate"]["prompts"][0].get("model").is_none());
+    assert_eq!(s.translate.prompts[0].editor(&s).ai_cleanup.local_model.as_deref(), Some("edit-ow-2"));
+    let choose = |id: &str| {
+        let mut prompts = saved["translate"]["prompts"].clone();
+        prompts[0]["model"] = id.into();
+        s.apply(serde_json::json!({"translate":{"prompts":prompts}}))
+    };
+    let next = choose("~openai/gpt-luna-latest").unwrap();
+    let run = next.translate.prompts[0].editor(&next);
+    assert_eq!((run.ai_cleanup.local_model.as_deref(), run.ai_cleanup.model.as_str()), (None, "~openai/gpt-luna-latest"));
+    assert_eq!(next.ai_cleanup, s.ai_cleanup);
+    let next = choose("edit-qwen-4").unwrap();
+    assert_eq!(next.translate.prompts[0].editor(&next).ai_cleanup.local_model.as_deref(), Some("edit-qwen-4"));
+    assert!(choose("translategemma-4b").is_none() && choose("edit-unknown").is_none() && choose("").is_none());
+}
+
+#[test]
 fn layout_correction_respects_an_explicit_opt_out() {
     let mut old = serde_json::to_value(Settings::default()).unwrap();
     old["translate"].as_object_mut().unwrap().remove("layout_fix");
@@ -1114,13 +1262,104 @@ fn quick_keys_default_and_conflicts() {
     let mut clash = serde_json::to_value(&s).unwrap();
     clash["translate"].as_object_mut().unwrap().remove("quick_keys");
     clash["translate"]["next_keys"] = serde_json::json!(["ctrl_l", "shift_l", "t"]);
-    without_conflicting_quick_keys(&s, &mut clash);
+    without_conflicting_new_keys(&s, &mut clash);
     let kept = s.apply(clash).unwrap();
     assert_eq!(kept.translate.next_keys.as_deref().map(|k| k.len()), Some(3));
     assert!(kept.translate.quick_keys.is_none());
     // The same combo as another binding is refused; turning it off is fine.
     assert!(s.apply(serde_json::json!({"translate":{"quick_keys":["ctrl_l","shift_l","q"]}})).is_none());
     assert!(s.apply(serde_json::json!({"translate":{"quick_keys":null}})).is_some());
+}
+
+#[cfg_attr(not(windows), ignore = "the caption key exists only on Windows")]
+#[test]
+fn caption_key_defaults_on_and_yields_to_the_users_own_keys() {
+    let s = Settings::default();
+    let keys = |last: &str| Some(vec!["ctrl_l".to_owned(), "shift_l".into(), last.into()]);
+    assert_eq!(s.translate.caption_keys, keys("1"));
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut old = serde_json::to_value(&s).unwrap();
+        for field in ["quick_keys", "caption_keys"] { old["translate"].as_object_mut().unwrap().remove(field); }
+        edit(&mut old);
+        without_conflicting_new_keys(&s, &mut old);
+        s.apply(old).unwrap().translate
+    };
+    let old = load(&|_| {});
+    assert_eq!((old.quick_keys, old.caption_keys), (keys("t"), keys("1")));
+    // Each new key yields only to its own clash.
+    let mine = serde_json::json!(["ctrl_l", "shift_l", "1"]);
+    let clash = load(&|v| v["translate"]["next_keys"] = mine.clone());
+    assert_eq!((clash.next_keys, clash.quick_keys, clash.caption_keys), (keys("1"), keys("t"), None));
+    let clash = load(&|v| v["translate"]["prompts"][0]["keys"] = mine.clone());
+    assert_eq!((clash.quick_keys, clash.caption_keys), (keys("t"), None));
+    let clash = load(&|v| v["hotkey"]["keys"] = mine.clone());
+    assert_eq!(clash.caption_keys, None);
+    assert!(s.apply(serde_json::json!({"translate":{"caption_keys":["ctrl_l","shift_l","v"]}})).is_none());
+    assert!(s.apply(serde_json::json!({"translate":{"caption_keys":null}})).is_some());
+}
+
+#[test]
+fn caption_choices_survive_a_restart_and_old_files_load() {
+    let root = tempfile::tempdir().unwrap();
+    let open = || SettingsStore::open(root.path(), None, |_, _| Ok(())).unwrap();
+    let mut old = serde_json::to_value(Settings::default()).unwrap();
+    old.as_object_mut().unwrap().remove("captions");
+    write_json(&root.path().join("settings.json"), &old).unwrap();
+    let mut store = open();
+    assert!(!store.recovered);
+    assert_eq!(store.get().captions, Captions::default());
+    let patch = serde_json::json!({"captions":{
+        "source":"microphone", "program":{"exe":"chrome.exe","name":"Google Chrome"},
+        "microphone":{"id":"wasapi:x","name":"Headset"}, "language":"en", "engine":"openrouter",
+        "local_model":"ribbon-1", "cloud_model":"openai/whisper-large-v3", "show":"both", "target":"German",
+        "translate_model":"vendor/model", "reasoning":{"vendor/model":"low"}, "read_aloud":true}});
+    store.update(patch).unwrap();
+    store.update(serde_json::json!({"captions":{"share_context":true}})).unwrap();
+    let saved = store.get().captions.clone();
+    let mut store = open();
+    assert!(!store.recovered);
+    assert_eq!(store.get().captions, saved);
+    assert!(saved.share_context && saved.read_aloud);
+    // One choice changes nothing else. A new program replaces both of its fields.
+    let next = store.update(serde_json::json!({"captions":{"program":{"exe":"vlc.exe","name":"VLC"},"show":"original"}})).unwrap();
+    let mut expected = saved;
+    expected.program = Some(CaptionProgram { exe: "vlc.exe".into(), name: "VLC".into() });
+    expected.show = CaptionShow::Original;
+    assert_eq!(next.captions, expected);
+    for bad in [serde_json::json!({"language":"English"}), serde_json::json!({"target":" "}),
+        serde_json::json!({"translate_model":"x"}), serde_json::json!({"program":{"exe":"","name":"x"}})] {
+        assert_eq!(store.update(serde_json::json!({"captions":bad})).err(), Some("invalid_setting"));
+    }
+}
+
+#[test]
+fn consent_to_share_context_ends_with_its_translator() {
+    let root = tempfile::tempdir().unwrap();
+    let mut store = SettingsStore::open(root.path(), None, |_, _| Ok(())).unwrap();
+    for change in [serde_json::json!({"captions":{"translate_model":"vendor/model"}}),
+        serde_json::json!({"translate":{"local_model":"translategemma-4b"}})] {
+        assert!(store.update(serde_json::json!({"captions":{"share_context":true}})).unwrap().captions.share_context);
+        // Other choices keep it.
+        assert!(store.update(serde_json::json!({"captions":{"target":"German","source":"system"}})).unwrap().captions.share_context);
+        assert!(!store.update(change).unwrap().captions.share_context);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn caption_session_settings_come_from_the_captions_page() {
+    let mut s = Settings { local_model: "small".into(), language: "ru".into(), engine: Engine::Openrouter, ..Default::default() };
+    s.translate.reasoning.insert("a/b".into(), "high".into());
+    let own = s.for_captions();
+    assert_eq!((own.engine, own.local_model.as_str(), own.language.as_str()), (Engine::Local, "small", "ru"));
+    assert_eq!(own.translate.model.as_deref(), Some("@preset/gpt-luna"));
+    s.captions = Captions { local_model: Some("parakeet-ultra".into()), target: Some("German".into()),
+        translate_model: "a/b".into(), reasoning: [("a/b".into(), "low".into())].into(), ..Default::default() };
+    let own = s.for_captions();
+    // This model detects the language itself.
+    assert_eq!((own.local_model.as_str(), own.language.as_str()), ("parakeet-ultra", "auto"));
+    assert_eq!((own.translate.target.as_str(), own.translate.reasoning["a/b"].as_str()), ("German", "low"));
+    assert_eq!(s.translate.reasoning["a/b"], "high");
 }
 
 #[test]

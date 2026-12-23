@@ -5,6 +5,7 @@ import { picker } from "../picker.js";
 import { invoke } from "../ipc.js";
 import { t, getLanguage } from "../i18n.js";
 import { h, icon, segmented } from "../dom.js";
+import { sound } from "../sound.js";
 import { dictationList, dayLabel, FILTERS } from "./list.js";
 
 export function historyPage(app) {
@@ -18,7 +19,8 @@ export function historyPage(app) {
   } }, t("history_more"));
   const observer = new IntersectionObserver(entries => {
     if (entries.some(e => e.isIntersecting) && more.isConnected && rendered < matches.length) appendBatch();
-  }, { rootMargin: "600px 0px" });
+    // The margin counts only for the element that scrolls: the body under the frame drawn by the page.
+  }, { root: document.documentElement.classList.contains("framed") ? document.body : null, rootMargin: "600px 0px" });
   let hasMore = false;
   let count = 500;
   const options = ["day", "week", "month", "forever"].map(value => ({ value, label: t("keep_" + value) }));
@@ -88,7 +90,29 @@ export function historyPage(app) {
       }
     }
     more.hidden = !hasMore && rendered >= matches.length;
+    highlight();
     if (rendered < matches.length) observer.observe(more);
+  }
+
+  // Mark what was searched for in the rows on the page.
+  function highlight() {
+    if (!window.CSS?.highlights) return;
+    CSS.highlights.delete("matches");
+    const needle = search.value.trim().toLowerCase();
+    if (!needle) return;
+    const marks = new Highlight();
+    for (const node of [...body.querySelectorAll(".item-text,.item-source")].map(el => el.firstChild)) {
+      const text = node?.data?.toLowerCase();
+      // Lowercase can be longer in some languages. Skip those rows instead of marking a wrong place.
+      if (!text || text.length !== node.data.length) continue;
+      for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+        const range = new Range();
+        range.setStart(node, at);
+        range.setEnd(node, at + needle.length);
+        marks.add(range);
+      }
+    }
+    CSS.highlights.set("matches", marks);
   }
 
   function filter(limit = batchSize, append = false) {
@@ -114,23 +138,25 @@ export function historyPage(app) {
           h("span", null, t("history_clear_confirm")),
           h("button.btn.small", { type: "button", onclick: () => renderActions(false) }, t("cancel")),
           h("button.btn.small.danger", { type: "button", onclick: async () => {
-            try { await invoke("clear_history"); } catch (e) { app.toastError(e); }
+            try { await invoke("clear_history"); sound.play("discard"); } catch (e) { app.toastError(e); }
             load();
           } }, t("delete")),
         ]
-      : [h("button.btn.small", { type: "button", onclick: () => renderActions(true) }, t("history_clear"))]));
+      : [h("button.btn.small", { type: "button", onclick: () => renderActions(true) }, icon("trash"), t("history_clear"))]));
   }
 
   load();
   const off = app.on((kind) => { if (kind === "dictation" || kind === "history_expired") load(); });
 
-  const el = h("div.page", null,
-    h("div.page-head", null,
-      h("h1", null, t("history_title")),
-      h("div.search", null, icon("search"), search)),
-    h("div.filter-row.history-filters", null, tabs, actions),
-    h("div.history-policy", null, h("span", null, t("keep_translations")), keep.el, confirm),
-    h("section.box", null, body), more);
+  const el = h("div.page.history", null,
+    h("div.page-head", null, h("h1", null, t("history_title"))),
+    h("div.history-tools", null,
+      h("div.search", null, icon("search"), search),
+      h("div.history-policy", null, h("span", null, t("keep_translations")), keep.el),
+      actions),
+    confirm,
+    h("div.filter-row.history-filters", null, tabs),
+    body, more);
 
   let study;
   function closeStudy() {
@@ -156,5 +182,5 @@ export function historyPage(app) {
   body.addEventListener("keyup",select);
   const removed = new MutationObserver(() => { if (study && !study.el.isConnected) closeStudy(); });
   removed.observe(body,{childList:true,subtree:true});
-  return { el, dispose() { removed.disconnect(); closeStudy(); revision++; observer.disconnect(); off(); } };
+  return { el, dispose() { window.CSS?.highlights?.delete("matches"); removed.disconnect(); closeStudy(); revision++; observer.disconnect(); off(); } };
 }

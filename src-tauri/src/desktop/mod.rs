@@ -27,6 +27,7 @@ mod live_typing;
 #[cfg(windows)]
 pub(crate) mod layout;
 mod shell;
+mod startup;
 mod tray;
 #[cfg(windows)]
 mod tray_style;
@@ -77,6 +78,13 @@ pub fn run() {
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     api.prevent_close();
                     let _ = window.hide();
+                    #[cfg(windows)]
+                    shell::rest_page(window.app_handle(), false);
+                }
+                // Minimised and restored windows report a new size.
+                #[cfg(windows)]
+                if matches!(event, WindowEvent::Resized(_)) {
+                    shell::rest_page(window.app_handle(), false);
                 }
             }
         })
@@ -99,6 +107,8 @@ pub fn run() {
             caption_window::list_caption_apps,
             #[cfg(windows)]
             caption_window::start_captions,
+            #[cfg(windows)]
+            caption_window::toggle_captions,
             #[cfg(windows)]
             caption_window::control_captions,
             #[cfg(windows)]
@@ -150,6 +160,9 @@ pub fn run() {
             commands::set_default_voice,
             commands::speak_text,
             commands::quick_translate,
+            commands::quick_translate_part,
+            commands::stop_quick_translation,
+            commands::keep_quick_translation,
             #[cfg(windows)]
             layout::quick::quick_layout_suggest,
             #[cfg(windows)]

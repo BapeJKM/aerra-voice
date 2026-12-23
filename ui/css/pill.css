@@ -1,154 +1,142 @@
-/* Floating indicator. Window: 220x44, transparent, never focused. Dark in every theme: it sits on
-   top of whatever app is open, and a dark capsule reads on both light and dark backgrounds. */
+/* Floating indicator. Window: 220x44, transparent, never focused. Dark in every theme: it sits on top of whatever
+   app is open. The case and the keys are the keyboard's of the main window, the wave has the colors of its backlight. */
 
 html, body { height: 100%; margin: 0; background: transparent; overflow: hidden; }
 body { display: grid; place-items: center; }
 body.preview { background: repeating-conic-gradient(#d9dbe0 0 25%, #eceef1 0 50%) 0 0 / 16px 16px; }
 
 .pill {
-  --w: 196px;
-  --h: 36px;
+  --w: 212px;
+  --h: 40px;
   position: relative;
+  box-sizing: border-box;
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   width: var(--w);
   height: var(--h);
-  padding: 0 6px;
-  border-radius: 999px;
-  background: rgba(10, 17, 29, 0.94);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
-  color: #ecf4fa;
-  transition: width 0.28s cubic-bezier(0.3, 1.3, 0.5, 1), height 0.28s cubic-bezier(0.3, 1.3, 0.5, 1), opacity 0.2s, background-color 0.2s;
+  padding: 0 7px;
+  overflow: hidden;
+  border-radius: 13px;
+  background: linear-gradient(165deg, #34456a, #1a2438 62%);
+  box-shadow: inset 0 1px 0 #ffffff3d, inset 0 0 0 1px #ffffff14, inset 0 -2px 1px #02081a73;
+  color: #eaf2ff;
+  font: 550 12.5px/1.2 "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  user-select: none;
+  transition: width .3s cubic-bezier(.3, 1.28, .5, 1), height .3s cubic-bezier(.3, 1.28, .5, 1), opacity .2s, border-radius .3s;
 }
+.pill > * { flex: none; }
+.pill[data-state="recording"] { transition: opacity .2s; }
+.pill[data-state="hidden"] { opacity: 0; --w: 60px; --h: 6px; }
+/* Always-on indicator at rest: a thin line that is barely there. */
+.pill[data-state="idle"] { --w: 46px; --h: 6px; padding: 0; border-radius: 4px; background: linear-gradient(90deg, #4bc6ef, #7aa5ff, #a68bff); box-shadow: 0 0 0 1px #0a142680; opacity: .5; }
+.pill[data-state="transcribing"] { --w: 92px; }
+.pill[data-state="translating"] { --w: 150px; }
+.pill[data-state="notice"] { --w: 124px; }
+.pill[data-state="long"] { flex-wrap: wrap; align-content: center; gap: 3px 8px; padding: 0 13px; }
+.pill[data-state="error"] { --w: 44px; }
+.pill[data-state="error"][data-msg] { justify-content: flex-start; }
 
-.pill[data-state="recording"] { --w: 212px; gap: 5px; transition: opacity 0.2s, background-color 0.2s; }
-.pill[data-state="hidden"] { opacity: 0; --w: 48px; --h: 6px; }
-/* Always-on indicator at rest: a thin line that is barely there, in the app's dark tone with a
-   faint accent edge. */
-.pill[data-state="idle"] { --w: 44px; --h: 5px; padding: 0; background: rgba(10, 17, 29, 0.5); box-shadow: inset 0 0 0 1px rgba(96, 200, 214, 0.2); }
-.pill[data-state="transcribing"] { --w: 76px; padding: 0 14px; }
-/* Toggle mode has no Lock: keep its slot so the waveform stays centred between the edges. */
-.pill:not([data-mode="ptt"]) .lock { visibility: hidden; }
-.pill[data-state="long"] { --w: 212px; gap: 10px; padding: 0 16px; justify-content: flex-start; overflow: hidden; }
-.pill[data-state="error"] { --w: 44px; background: rgba(60, 18, 20, 0.94); }
-
-.pill > * { transition: opacity 0.15s; }
 .pill:not([data-state="recording"]) .signal,
 .pill:not([data-state="recording"]) .pill-btn,
 .pill:not([data-state="transcribing"]) .thinking,
-.pill:not([data-state="long"]) .long-text,
-.pill:not([data-state="long"]) .long-time,
-.pill:not([data-state="long"]) .long-track,
-.pill:not([data-state="error"]) .err,
-.pill:not([data-state="error"]) .err-text,
+.pill:not([data-state="long"]) :is(.long-text, .long-time, .long-track),
+.pill:not([data-state="error"]) :is(.err, .err-text),
 .pill:not([data-state="translating"]) .translating,
 .pill:not([data-state="notice"]) .notice { display: none; }
-/* Ctrl+Alt+L or a tray change: the new translate target and tone for a moment. */
-.pill[data-state="notice"] { --w: 112px; padding: 0 14px; }
-.notice { font-size: 12.5px; font-weight: 600; color: #bcebf7; white-space: nowrap; letter-spacing: 0.02em; }
+.pill > * { animation: pill-in .2s ease-out; }
+@keyframes pill-in { from { opacity: 0; transform: translateY(3px); } }
+/* Toggle mode has no Lock: keep its slot so the waveform stays centred between the edges. */
+.pill:not([data-mode="ptt"]) .lock { visibility: hidden; }
 
-
-.signal { display: grid; flex: 1; min-width: 0; justify-items: center; align-content: center; row-gap: 3px; }
-#lock-hint { display: none; color: #bcebf7; font-size: 11px; line-height: 14px; font-weight: 500; white-space: nowrap; }
-#lock-hint kbd {
-  min-width: 17px;
-  height: 14px;
-  justify-content: center;
-  padding: 0 3px;
-  border-color: #50798b;
-  border-bottom-color: #759dae;
-  border-radius: 3px;
-  background: #20394d;
-  color: #fff;
-  font-size: 9.5px;
-}
-.pill[data-mode="ptt"]:not([data-locked]) #lock-hint { display: flex; align-items: center; gap: 5px; }
-.pill[data-mode="ptt"]:not([data-locked]) .bars { height: 13px; }
-.bars { display: flex; align-items: center; justify-content: center; gap: 2.5px; height: 24px; }
-.bars i { display: block; width: 3px; height: 100%; border-radius: 2px; background: #60c8d6; transform: scaleY(0.12); transition: transform 70ms linear; }
-
-.thinking { display: flex; gap: 5px; }
-.thinking i { width: 6px; height: 6px; border-radius: 50%; background: #60c8d6; animation: think 0.9s ease-in-out infinite; }
-.thinking i:nth-child(2) { animation-delay: 0.15s; }
-.thinking i:nth-child(3) { animation-delay: 0.3s; }
-@keyframes think { 0%, 100% { opacity: 0.35; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
-
-.long-time { flex: none; margin-left: auto; color: #89dce9; font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.long-text { min-width: 0; overflow: hidden; font-size: 12.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-.long-track { position: absolute; right: 16px; bottom: 5px; left: 16px; height: 2px; overflow: hidden; border-radius: 1px; background: rgba(255, 255, 255, 0.12); }
-.long-track i { display: block; height: 100%; background: #60c8d6; transform: scaleX(0); transform-origin: left; transition: transform 0.25s linear; }
-
-.long-track.indeterminate i { width: 30%; transform: none !important; animation: slide 1.2s ease-in-out infinite; }
-@keyframes slide { from { margin-left: -30%; } to { margin-left: 100%; } }
-
-/* Lock and Stop. mousedown is cancelled in pill.js so a click never moves focus. */
-.pill-btn {
+/* Keys */
+.pk {
+  box-sizing: border-box;
+  font-style: normal;
+  --side: #c3cddc; --top: #f4f7fb; --bottom: #dbe3ed; --edge: #7485a0;
+  appearance: none;
   display: grid;
   place-items: center;
-  flex: none;
-  width: 28px;
-  height: 28px;
-  padding: 0;
+  width: 29px;
+  height: 27px;
+  padding: 1px 2px 4px;
   border: 0;
-  border-radius: 50%;
-  background: rgba(255, 255, 255, 0.08);
-  color: #cadbe7;
-  cursor: pointer;
-  transition: background-color 0.15s, color 0.15s, transform 0.1s;
+  border-radius: 7px;
+  color: #1d2b45;
+  background: linear-gradient(var(--side) 68%,var(--edge));
+  box-shadow: inset 0 1px 0 #ffffffc4, 0 1px 2px #030a1ab0;
+  transition: transform .08s, padding .08s;
 }
-.pill-btn svg { width: 15px; height: 15px; stroke-width: 1.9; }
-.pill-btn:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
-.pill-btn:active { transform: scale(0.92); }
-.pill-btn.stop svg { fill: #e5484d; stroke: #e5484d; }
-.pill-btn.stop:hover { background: rgba(229, 72, 77, 0.22); }
-.pill-btn.lock[aria-pressed="true"] { background: rgba(8, 184, 197, 0.22); color: #89dce9; cursor: default; }
-.pill-btn.lock[aria-pressed="true"] svg { fill: rgba(8, 184, 197, 0.35); }
+.pk > span { display: grid; place-items: center; width: 100%; height: 100%; border-radius: 5px; background: linear-gradient(150deg,var(--top),var(--bottom)); box-shadow: inset 0 1px 1px #15233733; font: 700 11px/1 "Segoe UI",sans-serif; }
+.pk svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.1; stroke-linecap: round; stroke-linejoin: round; }
+button.pk { cursor: pointer; }
+button.pk:hover { filter: brightness(1.07); }
+.pk:active, .pk[aria-pressed="true"] { transform: translateY(2px); padding-bottom: 2px; }
+.pk[aria-pressed="true"], .pk.blue { --side: #3f7ae6; --top: #6ca5ff; --bottom: #2c6ee4; --edge: #1b489f; color: #fff; }
+.pk[aria-pressed="true"] { box-shadow: inset 0 1px 0 #ffffff80, 0 0 9px #4c93ffb0; }
+.pk.stop svg { fill: #d63f3a; stroke: #d63f3a; }
+.pk.red { --side: #d9534d; --top: #f0726c; --bottom: #cf443e; --edge: #7d211d; color: #fff; }
+.pk.amber { --side: #e0a83f; --top: #ffd27a; --bottom: #eeb347; --edge: #8a5f14; color: #3b2600; }
+.pill:not([data-info]) .err { --side: #d9534d; --top: #f0726c; --bottom: #cf443e; --edge: #7d211d; color: #fff; }
+.pill[data-info] .err { --side: #e0a83f; --top: #ffd27a; --bottom: #eeb347; --edge: #8a5f14; color: #3b2600; }
 
-.err { flex: none; width: 18px; height: 18px; color: #f87171; }
+/* Voice */
+.signal { display: grid; flex: 1; min-width: 0; justify-items: center; align-content: center; gap: 3px; }
+.bars { display: flex; align-items: center; justify-content: center; gap: 1.6px; height: 26px; }
+.bars i { width: 2.5px; height: 100%; border-radius: 2px; background: hsl(var(--hue) 96% 72%); transform: scaleY(.09); transition: transform 70ms linear; }
+.pill[data-mode="ptt"]:not([data-locked]) .bars { height: 17px; }
+#lock-hint { display: none; color: #c3d5f3; font-size: 11px; line-height: 12px; font-weight: 500; white-space: nowrap; }
+.pill[data-mode="ptt"]:not([data-locked]) #lock-hint { display: flex; align-items: center; gap: 5px; }
+#lock-hint kbd { min-width: 0; height: 13px; padding: 0 4px; border: 0; border-radius: 3px; color: #1d2b45; background: linear-gradient(#f4f7fb, #d3dce8); box-shadow: 0 1.5px 0 #7485a0; font: 700 9px/13px "Segoe UI", sans-serif; }
 
-/* Error with a reason: a wider capsule with one short line next to the icon. */
-.pill[data-state="error"][data-msg] { --w: 212px; gap: 8px; padding: 0 14px; justify-content: flex-start; }
+/* Typing what was said: three keys go down one after another. */
+.thinking { display: flex; gap: 5px; }
+.thinking .pk { width: 20px; height: 20px; border-radius: 6px; animation: type .84s infinite; }
+.thinking .pk > span { border-radius: 4px; }
+.thinking .pk:nth-child(1) { --glow: hsl(188 95% 66%); }
+.thinking .pk:nth-child(2) { --glow: hsl(219 97% 70%); animation-delay: .17s; }
+.thinking .pk:nth-child(3) { --glow: hsl(256 97% 74%); animation-delay: .34s; }
+@keyframes type {
+  0%, 34%, 100% { transform: none; box-shadow: inset 0 1px 0 #ffffffc4, 0 1px 2px #030a1ab0; }
+  12%, 20% { transform: translateY(2.5px); box-shadow: inset 0 1px 0 #ffffffc4, 0 0 8px 1.5px var(--glow); }
+}
+
+/* A long wait */
+.long-text { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.long-time { font-weight: 700; font-variant-numeric: tabular-nums; color: #a9ccff; white-space: nowrap; }
+.long-track { display: flex; align-items: center; justify-content: space-between; width: 100%; height: 11px; }
+.long-track i { width: 2px; height: var(--tall); border-radius: 1px; background: #ffffff33; }
+.long-track i.on { background: hsl(var(--hue) 96% 72%); }
+.long-track.indeterminate i { animation: pass 1.5s linear infinite; animation-delay: calc(var(--at) * 26ms); }
+@keyframes pass { 0%, 22%, 100% { background: #ffffff33; } 9% { background: hsl(var(--hue) 96% 72%); } }
+
+/* Translation: one key turns over from "text" to the language it becomes. */
+.translating, .notice { display: flex; align-items: center; gap: 8px; white-space: nowrap; color: #cfdef7; }
+.notice b { font-weight: 700; color: #fff; }
+.flip { width: 31px; height: 27px; perspective: 110px; }
+.flip > div { position: relative; width: 100%; height: 100%; transform-style: preserve-3d; animation: flip 1.5s cubic-bezier(.6, -.2, .3, 1.2) infinite; }
+.flip .pk { position: absolute; inset: 0; width: 100%; backface-visibility: hidden; }
+.flip .pk + .pk { transform: rotateX(180deg); }
+@keyframes flip { 0%, 18% { transform: none; } 46%, 82% { transform: rotateX(-180deg); } 100% { transform: rotateX(-360deg); } }
+
+.err-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pill .err-text { flex: 0 1 auto; }
 .err-text:empty { display: none; }
-.err-text { min-width: 0; overflow: hidden; color: #fde2e2; font-size: 12.5px; font-weight: 500; white-space: nowrap; text-overflow: ellipsis; }
-/* "Select text first" and "already in this language": a hint, not a failure. */
-.pill[data-state="error"][data-info] { background: rgba(10, 17, 29, 0.94); }
-.pill[data-info] .err { color: #fbbf24; }
-.pill[data-info] .err-text { color: #ecf4fa; }
 
-/* Text translation: its own look, so it never reads as a dictation in progress. */
-.pill[data-state="translating"] { --w: 164px; padding: 0 14px; background: rgba(28, 18, 56, 0.94); box-shadow: inset 0 0 0 1px rgba(167, 139, 250, 0.35); overflow: hidden; }
-.pill[data-state="translating"]::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  border-radius: inherit;
-  background: linear-gradient(100deg, transparent 30%, rgba(196, 181, 253, 0.22) 50%, transparent 70%);
-  background-size: 220% 100%;
-  animation: sweep 1.3s linear infinite;
-  pointer-events: none;
-}
-@keyframes sweep { from { background-position: 120% 0; } to { background-position: -120% 0; } }
-.translating { display: flex; align-items: center; gap: 8px; }
-.tr-icon { flex: none; width: 18px; height: 18px; color: #c4b5fd; stroke-width: 1.8; animation: flip 1.3s ease-in-out infinite; }
-@keyframes flip { 0%, 100% { transform: rotate(0); } 50% { transform: rotate(-8deg) scale(1.08); } }
-.tr-text { display: flex; align-items: baseline; gap: 5px; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: #ede9fe; }
-.tr-arrow { color: #a78bfa; }
-.tr-text b { font-weight: 700; color: #fff; letter-spacing: 0.03em; }
+/* A model is being loaded: say so in the place of the hint or the keys. */
+.pill[data-loading]:is([data-state="transcribing"], [data-state="long"]) { --w: 212px; transition: none; }
+.pill[data-loading] :is(.thinking, .long-text, #lock-hint) { display: none !important; }
+.pill[data-loading] .bars { height: 15px; }
+.loading-text { font-weight: 500; white-space: nowrap; color: #c3d5f3; }
+.pill[data-loading][data-state="long"] .loading-text { order: -1; font-size: 11.5px; }
+.pill[data-loading][data-state="long"] .long-time { margin-left: auto; }
+.signal .loading-text { font-size: 11px; line-height: 12px; }
 
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 @media (prefers-reduced-motion: reduce) {
   .pill, .bars i { transition: none; }
-  .thinking i, .tr-icon, .pill[data-state="translating"]::after { animation: none; }
+  .pill > *, .thinking .pk, .long-track i { animation: none !important; }
+  .flip > div { animation: none; transform: rotateX(180deg); }
 }
-
-.pill[data-loading][data-state="transcribing"],
-.pill[data-loading][data-state="long"] { --w: 212px; justify-content: center; transition: none; }
-.pill[data-loading] :is(.thinking, .long-text, #lock-hint) { display: none !important; }
-.pill[data-loading] .bars { height: 11px; }
-.loading-text { font-size: 12.5px; font-weight: 500; white-space: nowrap; color: #bcebf7; }
-.pill[data-loading][data-state="long"] { padding-inline: 12px; gap: 5px; }
-.pill[data-loading][data-state="long"] .loading-text { order: -1; font-size: 11.5px; }
-.signal .loading-text { font-size: 11px; line-height: 14px; }

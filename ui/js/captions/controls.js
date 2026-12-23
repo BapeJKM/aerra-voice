@@ -96,8 +96,37 @@ export function paint(target, style) {
   target.style.setProperty("--cap-width", style.width + "px");
 }
 
-export function editor(settings, show, change, area = screenArea()) {
-  let active = show === "translation" ? "translation" : "original";
+// Ready styles, the same on the Subtitles page and over the video.
+const LOOKS = {
+  plate: { color: "#ffffff", bg: "#08121e", opacity: 82, outline: 0, stroke: "#000000", weight: 600 },
+  film: { color: "#ffffff", bg: "#08121e", opacity: 0, outline: 1.5, stroke: "#000000", weight: 600 },
+  yellow: { color: "#ffe04a", bg: "#08121e", opacity: 0, outline: 2, stroke: "#1a1503", weight: 700 },
+  paper: { color: "#16213a", bg: "#f7f3e8", opacity: 94, outline: 0, stroke: "#000000", weight: 600 },
+  blue: { color: "#ffffff", bg: "#1c54c9", opacity: 92, outline: 0, stroke: "#000000", weight: 600 },
+};
+/** A row of the ready styles. A click dresses both texts, then calls `pick`. `read` gives the style in use now. */
+export function looksRow(read, pick) {
+  const row = h("div.tv-looks", { role: "group", "aria-label": t("cc_style") }, Object.entries(LOOKS).map(([id, look]) => {
+    const sample = h("span.cc-text", null, "Aa");
+    paint(sample, { ...look, size: 19, width: 200 });
+    return h("button", { type: "button", "data-look": id, "aria-label": t("tv_look_" + id), title: t("tv_look_" + id), onclick: () => {
+      Object.assign(read().original, look);
+      Object.assign(read().translation, look);
+      pick();
+    } }, sample);
+  }));
+  row.sync = () => {
+    for (const button of row.children) {
+      button.setAttribute("aria-pressed", String(Object.entries(LOOKS[button.dataset.look]).every(([k, v]) => read().original[k] === v)));
+    }
+  };
+  row.sync();
+  return row;
+}
+
+/** `tab` keeps the open text when the editor is built again. */
+export function editor(settings, show, change, area = screenArea(), tab = "original") {
+  let active = show === "both" ? tab : show;
   let style = settings[active];
   const panel = h("div.cc-style");
   function save() {
@@ -111,8 +140,11 @@ export function editor(settings, show, change, area = screenArea()) {
         style[k] = input.valueAsNumber;
         if (sized.includes(k) && !style.fixed.includes(k)) style.fixed.push(k);
         out.textContent = style[k]+suffix;
+        fill();
         save();
       } });
+    const fill = () => input.style.setProperty("--fill", (style[k] - bounds[k][0]) / (bounds[k][1] - bounds[k][0]));
+    fill();
     return h("label.cc-range", null, h("span", null, label), input, out);
   }
   function color(k,label) {
@@ -152,5 +184,6 @@ export function editor(settings, show, change, area = screenArea()) {
 export function newer(current, next) {
   const order = { starting: 0, listening: 1, error: 2 };
   return !current || next.session > current.session ||
-    (next.session === current.session && order[next.phase] > order[current.phase]);
+    (next.session === current.session && (order[next.phase] > order[current.phase] ||
+      (next.phase === current.phase && (next.notice_key ?? null) !== (current.notice_key ?? null))));
 }

@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 270 152" fill="none">
+  <defs>
+    <linearGradient id="paper">
+      <stop stop-color="#84b4ff" stop-opacity=".04"/>
+      <stop offset=".45" stop-color="#84b4ff" stop-opacity=".08"/>
+      <stop offset=".54" stop-color="#326ad6" stop-opacity=".25"/>
+      <stop offset=".61" stop-color="#84b4ff" stop-opacity=".06"/>
+      <stop offset="1" stop-color="#84b4ff" stop-opacity=".18"/>
+    </linearGradient>
+    <path id="pages" d="M25 121Q89 116 147 139Q190 107 260 98"/>
+    <path id="cover" d="M5 38L25 121Q89 116 147 139Q190 107 260 98L238 15"/>
+  </defs>
+  <g stroke="#5888d8" stroke-linecap="round" stroke-linejoin="round">
+    <g opacity=".66">
+      <use href="#cover" y="12" stroke-width="3"/>
+      <use href="#pages" y="10"/>
+      <use href="#pages" y="8"/>
+      <use href="#pages" y="6"/>
+      <use href="#pages" y="4"/>
+      <use href="#pages" y="2"/>
+      <use href="#cover"/>
+      <path d="M5 38V50M25 121V133M147 139V151M260 98V110M238 15V27"/>
+    </g>
+    <path d="M5 38Q75 12 125 56Q167 9 238 15L260 98Q189 92 147 139Q96 95 25 121Z" fill="url(#paper)"/>
+    <path d="M147 139L125 56M147 139Q105 80 37 110L15 27Q83 -3 125 56Q152 3 217 6L239 89Q174 86 147 139Z" fill="url(#paper)"/>
+    <path d="M147 139Q114 77 57 99L35 16Q92 -6 125 56Q145 5 190 1L212 84Q167 88 147 139Z" fill="url(#paper)"/>
+    <path opacity=".6" d="M147 139Q115 92 48 105M147 139Q108 95 31 116M147 139Q186 96 251 94M147 139Q178 90 226 86"/>
+    <path fill="#5888d8" fill-opacity=".72" stroke="none" d="M65 98L74 136L80 130L88 134L79 97Z"/>
+  </g>
+</svg>
