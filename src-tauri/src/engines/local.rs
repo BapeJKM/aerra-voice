@@ -289,18 +289,32 @@ impl Local {
             let result: EngineResult<()> = (|| {
                 let directory = self.root.join(&settings.local_model);
                 #[cfg(any(windows, target_os = "macos"))]
-                let _weights = self.models.lock_verified_files(&settings.local_model, || {
+                let weights = self.models.lock_files(&settings.local_model)?;
+                let load = || {
+                    if let Some(files) = parakeet_files(&settings.local_model) {
+                        load_parakeet(&directory, files, gpu.is_some(), beam)
+                    } else {
+                        load_whisper(&directory.join(WHISPER_FILE), gpu)
+                    }
+                };
+                #[cfg(any(windows, target_os = "macos"))]
+                let check = || {
                     if cancelled.load(Ordering::Acquire) {
                         Err("cancelled")
                     } else {
                         Ok(())
                     }
-                })?;
-                let recognizer = if let Some(files) = parakeet_files(&settings.local_model) {
-                    load_parakeet(&directory, files, gpu.is_some(), beam)?
-                } else {
-                    load_whisper(&directory.join(WHISPER_FILE), gpu)?
                 };
+                // A damaged file can end the process that reads it. On Windows that is only the worker.
+                #[cfg(windows)]
+                let recognizer = weights.verify_while(check, load)?;
+                #[cfg(target_os = "macos")]
+                let recognizer = {
+                    weights.verify(check)?;
+                    load()?
+                };
+                #[cfg(not(any(windows, target_os = "macos")))]
+                let recognizer = load()?;
                 self.loaded = Some(Loaded {
                     model: settings.local_model.clone(),
                     device: settings.device,

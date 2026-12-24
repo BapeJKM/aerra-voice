@@ -199,6 +199,43 @@ impl KeyState {
     }
 }
 
+/// Every modifier a shortcut can start with, in the order `Watch` counts them.
+#[cfg(any(windows, test))]
+const MODIFIERS: [u32; 8] = [0xa0, 0xa1, 0xa2, 0xa3, 0xa4, 0xa5, 0x5b, 0x5c];
+
+/// Notices that the keyboard hook receives nothing any more. Windows says nothing when that
+/// happens: a program that hooked the keyboard later can keep the keys to itself, and Windows
+/// itself drops a hook that answered too late. A modifier that Windows reports as held while the
+/// hook never got its press is the proof.
+#[cfg(any(windows, test))]
+#[derive(Default)]
+pub struct Watch {
+    /// Presses the hook had counted when the key was last up, one poll late: Windows marks a key
+    /// as held only after the hook has answered.
+    base: [u32; 8],
+    last: [u32; 8],
+    reported: [bool; 8],
+}
+
+#[cfg(any(windows, test))]
+impl Watch {
+    /// True once per press that the hook missed.
+    fn missed(&mut self, seen: [u32; 8], held: [bool; 8]) -> bool {
+        let mut missed = false;
+        for i in 0..MODIFIERS.len() {
+            if !held[i] {
+                self.base[i] = self.last[i];
+                self.reported[i] = false;
+            } else if seen[i] == self.base[i] && !self.reported[i] {
+                self.reported[i] = true;
+                missed = true;
+            }
+            self.last[i] = seen[i];
+        }
+        missed
+    }
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 mod platform_hook {
     use super::*;
@@ -207,7 +244,7 @@ mod platform_hook {
         Arc,
     };
     #[cfg(windows)]
-    use std::{cell::RefCell, ptr::null_mut};
+    use std::{cell::RefCell, ptr::null_mut, sync::atomic::AtomicU32};
     use std::{io, sync::mpsc, thread};
     #[cfg(test)]
     const UP_ARROW: u32 = 0x26;
@@ -230,6 +267,12 @@ mod platform_hook {
 
     #[cfg(windows)]
     const CONTROL_MESSAGE: u32 = WM_APP + 1;
+    /// Presses of each of `MODIFIERS` that reached the hook.
+    #[cfg(windows)]
+    static SEEN: [AtomicU32; 8] = [const { AtomicU32::new(0) }; 8];
+    /// The live hook, so that a test can take it away the way Windows does.
+    #[cfg(all(windows, test))]
+    static NATIVE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     #[derive(Debug, PartialEq)]
     pub enum Captured {
         Preview(String),
@@ -242,6 +285,8 @@ mod platform_hook {
         ConfigureTranslate(crate::settings::Translate),
         #[cfg(windows)]
         BeginTyping,
+        #[cfg(windows)]
+        Reinstall,
         Capture(u64, mpsc::Sender<Captured>),
         Input(u64, u32, bool),
         Cancel(u64),
@@ -334,7 +379,7 @@ mod platform_hook {
                 unsafe {
                     let mut msg = MSG::default();
                     PeekMessageW(&mut msg, null_mut(), 0, 0, PM_NOREMOVE);
-                    let native = SetWindowsHookExW(
+                    let mut native = SetWindowsHookExW(
                         WH_KEYBOARD_LL,
                         Some(callback),
                         GetModuleHandleW(null_mut()),
@@ -344,6 +389,8 @@ mod platform_hook {
                         let _ = ready.send(Err(io::Error::last_os_error()));
                         return;
                     }
+                    #[cfg(test)]
+                    NATIVE.store(native as usize, Ordering::Release);
                     #[cfg(feature = "desktop")]
                     let mouse = SetWindowsHookExW(
                         windows_sys::Win32::UI::WindowsAndMessaging::WH_MOUSE_LL,
@@ -360,6 +407,32 @@ mod platform_hook {
                                     // Without click cancellation a delayed correction could edit
                                     // an unrelated line after the user moved the caret.
                                     crate::desktop::layout::configure(settings.layout_fix && !mouse.is_null());
+                                }
+                                if matches!(command, Control::Reinstall) {
+                                    // The new hook goes in first: it stands ahead of every other
+                                    // program, and a refusal leaves the old one in place.
+                                    let fresh = SetWindowsHookExW(
+                                        WH_KEYBOARD_LL,
+                                        Some(callback),
+                                        GetModuleHandleW(null_mut()),
+                                        0,
+                                    );
+                                    if !fresh.is_null() {
+                                        UnhookWindowsHookEx(native);
+                                        native = fresh;
+                                        if (GetAsyncKeyState(VK_RMENU as i32) as u16) & 0x8000 == 0 {
+                                            RALT_HELD.set(false);
+                                            ALTGR_DOWN.set(false);
+                                        }
+                                        #[cfg(test)]
+                                        NATIVE.store(native as usize, Ordering::Release);
+                                        HOOK.with_borrow_mut(|state| {
+                                            if let Some(state) = state {
+                                                state.resync(|vk| (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0);
+                                            }
+                                        });
+                                    }
+                                    continue;
                                 }
                                 if matches!(command, Control::BeginTyping) {
                                     let modifiers = HOOK.with_borrow(|slot| {
@@ -430,6 +503,15 @@ mod platform_hook {
 
         pub fn begin_typing(&self) {
             let _ = self.control(Control::BeginTyping);
+        }
+
+        /// Hooks the keyboard again when the hook missed a modifier that is held right now. The
+        /// shortcut being pressed still works: its last key finds the modifiers by their state.
+        pub fn revive(&self, watch: &mut Watch) -> bool {
+            // The keys first: a key that is held by now was counted before the counts are read.
+            let held = MODIFIERS.map(|vk| unsafe { (GetAsyncKeyState(vk as i32) as u16) & 0x8000 != 0 });
+            let seen = std::array::from_fn(|i| SEEN[i].load(Ordering::Acquire));
+            watch.missed(seen, held) && self.control(Control::Reinstall).is_ok()
         }
 
         pub fn configure(&self, hotkey: Hotkey) -> Result<(), &'static str> {
@@ -529,7 +611,7 @@ mod platform_hook {
             match command {
                 Control::ConfigureTranslate(t) => self.set_translate(&t),
                 #[cfg(windows)]
-                Control::BeginTyping => unreachable!("handled outside the hook borrow"),
+                Control::BeginTyping | Control::Reinstall => unreachable!("handled outside the hook borrow"),
                 Control::Configure(config) => {
                     if self.keys.mode == HotkeyMode::Ptt && self.keys.satisfied() {
                         let _ = self.actions.send(Action::Cancel);
@@ -583,6 +665,40 @@ mod platform_hook {
                         let _ = capture.reply.send(Captured::Cancelled);
                     }
                 }
+            }
+        }
+
+        /// After a time without key events: let go of the keys that are up and take over the
+        /// modifiers that are held. A push-to-talk dictation is never ended here: its keys are
+        /// swallowed, so Windows cannot tell whether they are still held, and the next release of
+        /// the shortcut stops it.
+        #[cfg(any(windows, test))]
+        fn resync(&mut self, is_down: impl Fn(u32) -> bool) {
+            if self.capture.is_some() {
+                return;
+            }
+            let mut keep = self.captured_down.clone();
+            let mut known = BTreeSet::new();
+            for state in std::iter::once(&self.keys).chain(self.translate.iter().map(|(_, k)| k)) {
+                known.extend(state.down.iter().chain(&state.suppressed).copied());
+                if !state.satisfied() || state.blocked_until_release {
+                    continue;
+                }
+                if state.mode == HotkeyMode::Ptt {
+                    keep.extend(&state.target);
+                } else if state.target.iter().any(modifier)
+                    && state.target.iter().filter(|vk| modifier(vk)).all(|vk| state.suppressed.contains(vk) || is_down(*vk))
+                {
+                    keep.extend(&state.suppressed);
+                }
+            }
+            for code in known.into_iter().filter(|code| !keep.contains(code) && !is_down(*code)) {
+                self.event(code, false);
+            }
+            for state in std::iter::once(&mut self.keys).chain(self.translate.iter_mut().map(|(_, k)| k)) {
+                let before = state.satisfied();
+                state.down.extend(MODIFIERS.into_iter().filter(|&vk| is_down(vk)));
+                state.blocked_until_release |= !before && state.satisfied();
             }
         }
 
@@ -871,6 +987,106 @@ mod platform_hook {
         hook.event(shift, true);
         assert!(!hook.event(one, true).suppress);
         assert!(events.try_iter().next().is_none());
+    }
+
+    #[test]
+    fn hooking_again_never_cuts_a_dictation_that_is_still_held() {
+        let (mut hook, events) = translate_hook();
+        hook.keys = KeyState::new(&Hotkey {
+            lock_key: "space".into(),
+            mode: HotkeyMode::Ptt,
+            keys: vec!["alt_l".into(), "e".into()],
+        });
+        let (alt, e, shift) = (0xa4, 0x45, 0xa0);
+        hook.event(alt, true);
+        hook.event(e, true);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Press]);
+        // E is swallowed and typing let go of Alt, so Windows reports only Shift.
+        hook.resync(|vk| vk == shift);
+        assert!(events.try_iter().next().is_none());
+        hook.event(e, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Release]);
+        hook.event(alt, false);
+        hook.event(shift, false);
+        // A dictation whose release was lost stops with the next release of the shortcut.
+        hook.event(alt, true);
+        hook.event(e, true);
+        hook.resync(|_| false);
+        hook.release_stale(alt, |_| false);
+        hook.event(alt, true);
+        hook.release_stale(e, |vk| vk == alt);
+        hook.event(e, true);
+        hook.event(e, false);
+        hook.event(alt, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Press, Action::Release]);
+    }
+
+    #[test]
+    fn a_shortcut_pressed_while_the_keyboard_is_hooked_again_still_fires() {
+        let (ctrl, win, shift, t) = (0xa2, 0x5b, 0xa0, 0x54);
+        let (mut hook, events) = translate_hook();
+        hook.keys = KeyState::new(&Hotkey {
+            lock_key: "space".into(),
+            mode: HotkeyMode::Ptt,
+            keys: vec!["ctrl_l".into(), "win_l".into()],
+        });
+        let mut translate = legacy_translate();
+        translate.quick_keys = Some(vec!["ctrl_l".into(), "shift_l".into(), "t".into()]);
+        hook.set_translate(&translate);
+        // Ctrl was missed, the rest arrives: modifiers only, then with a letter.
+        hook.resync(|vk| vk == ctrl);
+        hook.release_stale(win, |vk| vk == ctrl);
+        hook.event(win, true);
+        hook.event(win, false);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::Press, Action::Release]);
+        hook.event(shift, true);
+        hook.event(t, true);
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::QuickTranslate]);
+        // T is still held and swallowed: its auto-repeat must not open the window again.
+        hook.resync(|vk| vk == ctrl || vk == shift);
+        assert!(hook.event(t, true).suppress);
+        assert!(events.try_iter().next().is_none());
+        // All releases were lost: the next chord counts as a first one.
+        hook.resync(|_| false);
+        for key in [ctrl, shift, t] {
+            hook.event(key, true);
+        }
+        assert_eq!(events.try_iter().collect::<Vec<_>>(), [Action::QuickTranslate]);
+    }
+
+    /// Presses Right Ctrl on the real desktop, which does nothing by itself.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "hooks the real keyboard"]
+    fn a_hook_that_windows_took_away_comes_back_with_the_next_modifier() {
+        let press = |flags| unsafe {
+            let mut key = INPUT { r#type: INPUT_KEYBOARD, ..Default::default() };
+            key.Anonymous.ki = KEYBDINPUT { wVk: 0xa3, dwFlags: flags, ..Default::default() };
+            SendInput(1, &key, std::mem::size_of::<INPUT>() as i32);
+            thread::sleep(std::time::Duration::from_millis(40));
+        };
+        let seen = || SEEN[3].load(Ordering::Acquire);
+        let (actions, _events) = mpsc::channel();
+        let hook = Hook::spawn(
+            Hotkey { mode: HotkeyMode::Ptt, keys: vec!["alt_l".into(), "e".into()], lock_key: "space".into() },
+            actions,
+        )
+        .unwrap();
+        let mut watch = Watch::default();
+        let tap = |watch: &mut Watch| {
+            let before = seen();
+            press(0);
+            let revived = hook.revive(watch);
+            press(KEYEVENTF_KEYUP);
+            for _ in 0..2 {
+                assert!(!hook.revive(watch));
+            }
+            (seen() - before, revived)
+        };
+        assert_eq!(tap(&mut watch), (1, false));
+        assert_ne!(unsafe { UnhookWindowsHookEx(NATIVE.load(Ordering::Acquire) as _) }, 0);
+        assert_eq!(tap(&mut watch), (0, true));
+        assert_eq!(tap(&mut watch), (1, false));
     }
 
     #[test]
@@ -1376,6 +1592,11 @@ mod platform_hook {
             let event = unsafe { &*(data as *const KBDLLHOOKSTRUCT) };
             let down = matches!(message as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
             let up = matches!(message as u32, WM_KEYUP | WM_SYSKEYUP);
+            if down {
+                if let Some(i) = MODIFIERS.iter().position(|&vk| vk == event.vkCode) {
+                    SEEN[i].fetch_add(1, Ordering::AcqRel);
+                }
+            }
             if (down || up) && event.vkCode == VK_RMENU && event.flags & LLKHF_INJECTED == 0 {
                 let capturing = HOOK.with_borrow(|state| state.as_ref().is_some_and(|s| s.capture.is_some()));
                 let pass = if down {
@@ -1457,6 +1678,36 @@ mod platform_hook {
 
 #[cfg(any(windows, target_os = "macos"))]
 pub use platform_hook::{Captured, Hook};
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_press_the_hook_never_got_counts_as_missed() {
+        let seen = |count| [0, 0, count, 0, 0, 0, 0, 0];
+        let mut watch = Watch::default();
+        let mut poll = |count, down: bool| watch.missed(seen(count), [false, false, down, false, false, false, false, false]);
+        assert!(!poll(0, false));
+        // A working hook, with auto-repeat.
+        for (count, down) in [(1, true), (2, true), (9, true), (9, false), (9, false)] {
+            assert!(!poll(count, down));
+        }
+        // The hook counted the press before Windows marked the key as held.
+        assert!(!poll(10, false));
+        assert!(!poll(10, true));
+        assert!(!poll(10, false));
+        assert!(!poll(10, false));
+        // No event for this press: reported once, then again only for the next press.
+        assert!(poll(10, true));
+        assert!(!poll(10, true));
+        assert!(!poll(10, false));
+        assert!(poll(10, true));
+        // Alive again.
+        assert!(!poll(10, false));
+        assert!(!poll(11, true));
+    }
+}
 
 #[cfg(test)]
 mod tests {

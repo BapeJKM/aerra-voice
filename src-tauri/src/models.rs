@@ -474,6 +474,43 @@ struct FileStamp {
 
 type VerificationCache = HashMap<&'static str, (Vec<FileStamp>, bool)>;
 
+/// The files of one model, open so that nobody can replace or change them. Their content is not
+/// trusted before `verify`.
+#[cfg(any(windows, target_os = "macos"))]
+pub(crate) struct LockedFiles {
+    /// The folders above the model. Held only to keep them in place.
+    _folders: Vec<File>,
+    files: Vec<(File, &'static ModelFile)>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+impl LockedFiles {
+    pub(crate) fn verify(&self, check: impl Fn() -> ModelResult<()>) -> ModelResult<()> {
+        for (file, asset) in &self.files {
+            if !matches_sha256(hash_prefix(file, asset.size, &check)?, asset.sha256) {
+                return Err(CHECKSUM_MISMATCH);
+            }
+        }
+        Ok(())
+    }
+
+    /// Checks the content while `load` already reads the same locked files, which saves the time
+    /// of the check. What was loaded is dropped unless the content is right, and wrong content is
+    /// the answer even when `load` failed because of it.
+    pub(crate) fn verify_while<T, E: From<&'static str>>(
+        &self,
+        check: impl Fn() -> ModelResult<()> + Send,
+        load: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        thread::scope(|scope| {
+            let content = scope.spawn(|| self.verify(check));
+            let loaded = load();
+            content.join().unwrap_or(Err(CHECKSUM_MISMATCH))?;
+            loaded
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct ModelStore {
     root: PathBuf,
@@ -580,52 +617,46 @@ impl ModelStore {
         }
     }
 
+    /// Opens the files of a model and keeps others from changing them. Their content is still unchecked.
+    #[cfg(any(windows, target_os = "macos"))]
+    pub(crate) fn lock_files(&self, id: &str) -> ModelResult<LockedFiles> {
+        self.lock_model(find_model(id).ok_or(UNKNOWN_MODEL)?)
+    }
+
     #[cfg(target_os = "macos")]
-    pub(crate) fn lock_verified_files(
-        &self,
-        id: &str,
-        check: impl Fn() -> ModelResult<()>,
-    ) -> ModelResult<Vec<File>> {
+    fn lock_model(&self, model: &'static Model) -> ModelResult<LockedFiles> {
         use std::os::unix::fs::OpenOptionsExt;
-        let model = find_model(id).ok_or(UNKNOWN_MODEL)?;
-        let directory = self.root.join(id);
+        let directory = self.root.join(model.id);
         if directory.is_symlink() || self.root.is_symlink() {
             return Err("model_missing");
         }
-        model
+        let files = model
             .files
             .iter()
             .map(|asset| {
-                let mut file = OpenOptions::new()
+                let file = OpenOptions::new()
                     .read(true)
                     .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
                     .open(directory.join(asset.name))
                     .map_err(|_| "model_missing")?;
                 let metadata = file.metadata().map_err(|_| "model_missing")?;
-                if !metadata.is_file()
-                    || metadata.len() != asset.size
-                    || !matches_sha256(hash_prefix(&mut file, asset.size, &check)?, asset.sha256)
-                {
+                if !metadata.is_file() || metadata.len() != asset.size {
                     return Err(CHECKSUM_MISMATCH);
                 }
-                Ok(file)
+                Ok((file, asset))
             })
-            .collect()
+            .collect::<ModelResult<_>>()?;
+        Ok(LockedFiles { _folders: Vec::new(), files })
     }
 
     #[cfg(windows)]
-    pub(crate) fn lock_verified_files(
-        &self,
-        id: &str,
-        check: impl Fn() -> ModelResult<()>,
-    ) -> ModelResult<Vec<File>> {
+    fn lock_model(&self, model: &'static Model) -> ModelResult<LockedFiles> {
         use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
         const REPARSE: u32 = 0x400;
         const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         const BACKUP_SEMANTICS: u32 = 0x0200_0000;
-        let model = find_model(id).ok_or(UNKNOWN_MODEL)?;
-        let directory = self.root.join(id);
-        let mut files = Vec::new();
+        let directory = self.root.join(model.id);
+        let (mut folders, mut files) = (Vec::new(), Vec::new());
         let ancestors: Vec<_> = directory
             .ancestors()
             .filter(|path| path.file_name().is_some())
@@ -641,11 +672,11 @@ impl ModelStore {
             if !metadata.is_dir() || metadata.file_attributes() & REPARSE != 0 {
                 return Err(CHECKSUM_MISMATCH);
             }
-            files.push(handle);
+            folders.push(handle);
         }
         for asset in model.files {
             // Share only read access while native recognizers open the same path.
-            let mut file = OpenOptions::new()
+            let file = OpenOptions::new()
                 .read(true)
                 .share_mode(1)
                 .custom_flags(OPEN_REPARSE_POINT)
@@ -655,13 +686,12 @@ impl ModelStore {
             if !metadata.is_file()
                 || metadata.file_attributes() & REPARSE != 0
                 || metadata.len() != asset.size
-                || !matches_sha256(hash_prefix(&mut file, asset.size, &check)?, asset.sha256)
             {
                 return Err(CHECKSUM_MISMATCH);
             }
-            files.push(file);
+            files.push((file, asset));
         }
-        Ok(files)
+        Ok(LockedFiles { _folders: folders, files })
     }
 
     fn installed(&self, model: &Model, check: impl Fn() -> ModelResult<()>) -> bool {
@@ -687,7 +717,7 @@ impl ModelStore {
         let valid = model.files.iter().all(|asset| {
             File::open(directory.join(asset.name))
                 .map_err(|_| DOWNLOAD_FAILED)
-                .and_then(|mut file| hash_prefix(&mut file, asset.size, &check))
+                .and_then(|file| hash_prefix(&file, asset.size, &check))
                 .is_ok_and(|hash| matches_sha256(hash, asset.sha256))
         });
         if check().is_err() {
@@ -1177,7 +1207,7 @@ fn check_cancelled(cancel: &watch::Receiver<bool>) -> ModelResult<()> {
 }
 
 fn hash_prefix(
-    file: &mut File,
+    mut file: &File,
     mut length: u64,
     mut check: impl FnMut() -> ModelResult<()>,
 ) -> ModelResult<Sha256> {
@@ -1521,6 +1551,33 @@ mod tests {
         assert!(!store.installed(&TEST_MODEL, || Ok(())));
         fs::write(installed.join("tokens"), b"abc").unwrap();
         assert!(store.installed(&TEST_MODEL, || Ok(())));
+    }
+
+    #[cfg(any(windows, target_os = "macos"))]
+    #[test]
+    fn a_model_loads_next_to_its_check_and_wrong_content_never_gets_through() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ModelStore::new(root.path().to_path_buf());
+        let installed = root.path().join("base");
+        fs::create_dir(&installed).unwrap();
+        fs::write(installed.join("encoder"), b"abc").unwrap();
+        fs::write(installed.join("tokens"), b"abc").unwrap();
+        let read = || fs::read(installed.join("tokens")).map_err(|_| "recognition_failed");
+        let locked = store.lock_model(&TEST_MODEL).unwrap();
+        assert_eq!(locked.verify_while(|| Ok(()), read), Ok(b"abc".to_vec()));
+        assert_eq!(locked.verify_while(|| Ok(()), || Err::<(), _>("recognition_failed")), Err("recognition_failed"));
+        assert_eq!(locked.verify_while(|| Err("cancelled"), read), Err("cancelled"));
+        // Nobody changes the files between the check and the end of loading.
+        #[cfg(windows)]
+        assert!(fs::write(installed.join("tokens"), b"abd").is_err());
+        drop(locked);
+        fs::write(installed.join("tokens"), b"abd").unwrap();
+        let locked = store.lock_model(&TEST_MODEL).unwrap();
+        assert_eq!(locked.verify_while(|| Ok(()), read), Err(CHECKSUM_MISMATCH));
+        assert_eq!(locked.verify_while(|| Ok(()), || Err::<(), _>("recognition_failed")), Err(CHECKSUM_MISMATCH));
+        drop(locked);
+        fs::write(installed.join("tokens"), b"ab").unwrap();
+        assert_eq!(store.lock_model(&TEST_MODEL).err(), Some(CHECKSUM_MISMATCH));
     }
 
     #[test]

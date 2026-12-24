@@ -586,10 +586,17 @@ impl Core {
             let mut foreground = None;
             let mut last_reap = Instant::now();
             let mut last_expiry = Instant::now();
+            #[cfg(windows)]
+            let mut watch = hotkey::Watch::default();
             loop {
                 // 34 ms keeps the maximum event rate below 30 Hz.
                 thread::sleep(Duration::from_millis(34));
                 let Some(core) = weak.upgrade() else { return };
+                #[cfg(windows)]
+                // Aerra Voice's own windows take the keys past the hook, so a miss there is no news.
+                if core.hook.revive(&mut watch) && !own_window_in_front() {
+                    core.log("hotkey_hook_restored", None);
+                }
                 super::tray::observe(&mut foreground);
                 core.check_bubble_focus();
                 if core.audio.at_limit() {
@@ -602,7 +609,14 @@ impl Core {
                 }
                 inject::restore_clipboard(false);
                 if last_reap.elapsed() >= Duration::from_secs(5) {
-                    let settings = core.settings();
+                    let mut settings = core.settings();
+                    // With little memory left the models leave early: cleanup after two minutes,
+                    // recognition after the shortest time the settings offer. "Always" stays.
+                    let low_memory = super::hardware::low_memory().is_some();
+                    if low_memory && settings.model_idle_minutes > 5 {
+                        settings.model_idle_minutes = 5;
+                    }
+                    let cleanup_idle = if low_memory { super::editor::IDLE } else { settings.model_idle_timeout() };
                     #[cfg(windows)]
                     lock(&core.recent).expire();
                     translate::part_count(); // Drop expired blocks even when the window is idle.
@@ -644,6 +658,7 @@ impl Core {
                     }
                     let ai = settings.ai_cleanup;
                     if let Ok(mut editor) = core.editor.try_lock() {
+                        editor.keep_for(cleanup_idle);
                         editor.reap(
                             ai.local_model.as_deref().filter(|_| ai.enabled),
                             settings.editor_device,

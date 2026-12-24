@@ -3,7 +3,7 @@
 use crate::engines::job_for;
 use crate::{
     engines::wait_for_http,
-    models::ModelStore,
+    models::{LockedFiles, ModelStore},
     postprocess, prompt_action,
     settings::{Device, Settings},
 };
@@ -11,7 +11,6 @@ use serde_json::{json, Value};
 #[cfg(windows)]
 use std::os::windows::{io::OwnedHandle, process::CommandExt};
 use std::{
-    fs::File,
     net::TcpListener,
     process::{Child, Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
@@ -32,12 +31,20 @@ const HTTP: &str = "editor_http_failed";
 const UNFINISHED: &str = "editor_unfinished";
 const EMPTY: &str = "editor_empty_reply";
 type Result<T> = std::result::Result<T, &'static str>;
+/// How long a loaded model waits unused when no setting says otherwise.
+pub(super) const IDLE: Duration = Duration::from_secs(120);
+#[cfg(windows)]
+const PROBE_LIMIT: Duration = Duration::from_secs(8);
+/// The graphics card the runtime named last. Asking it again takes about 0.3 s at every start.
+#[cfg(windows)]
+static GPU: std::sync::Mutex<Option<u32>> = std::sync::Mutex::new(None);
 
 struct Server {
     child: Child,
     #[cfg(windows)]
     _job: OwnedHandle,
-    _files: Vec<File>,
+    /// Keeps the model file in place while the runtime uses it.
+    files: Option<LockedFiles>,
     id: String,
     device: Device,
     url: String,
@@ -45,6 +52,8 @@ struct Server {
     token: String,
     client: reqwest::Client,
     used: Instant,
+    /// On the processor only because the question for a graphics card ran out of time.
+    stopgap: bool,
 }
 
 impl Drop for Server {
@@ -127,7 +136,7 @@ fn probe(exe: &std::path::Path, cancelled: &AtomicBool) -> Option<u32> {
         if child.try_wait().ok()?.is_some() {
             break;
         }
-        if start.elapsed() > Duration::from_secs(8) || cancelled.load(Ordering::Acquire) {
+        if start.elapsed() > PROBE_LIMIT || cancelled.load(Ordering::Acquire) {
             let _ = child.kill();
             let _ = child.wait();
             return None;
@@ -173,7 +182,29 @@ fn owns_listener(pid: u32, port: u16) -> bool {
         })
 }
 impl Server {
+    /// Starts the runtime while the model file is still being checked. No text reaches it before
+    /// the check is done: a wrong file ends it here.
     fn start(store: &ModelStore, id: &str, device: Device, cancelled: &AtomicBool) -> Result<Self> {
+        let files = store.lock_files(id)?;
+        #[cfg(windows)]
+        let known = *GPU.lock().unwrap_or_else(|e| e.into_inner());
+        let result = files.verify_while(|| active(cancelled), || {
+            let first = Self::launch(store, id, device, cancelled);
+            // The card can be gone or have another number by now: ask once more.
+            #[cfg(windows)]
+            if known.is_some() && device != Device::Cpu && first.as_ref().err() == Some(&EXITED_ON_START) {
+                *GPU.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                return Self::launch(store, id, device, cancelled);
+            }
+            first
+        });
+        result.map(|mut server| {
+            server.files = Some(files);
+            server
+        })
+    }
+
+    fn launch(store: &ModelStore, id: &str, device: Device, cancelled: &AtomicBool) -> Result<Self> {
         #[cfg(target_os = "macos")]
         let exe = std::env::current_exe()
             .map_err(|_| FAILED)?
@@ -187,7 +218,6 @@ impl Server {
         let exe = std::env::var_os("AERRA_TEST_EDITOR")
             .map(std::path::PathBuf::from)
             .unwrap_or(exe);
-        let files = store.lock_verified_files(id, || active(cancelled))?;
         let path = store.editor_path(id).ok_or("model_missing")?;
         let client = reqwest::Client::builder()
             .no_proxy()
@@ -201,9 +231,21 @@ impl Server {
         let token = uuid::Uuid::new_v4().to_string();
         // The editor runtime can enumerate Vulkan devices in a different order than Whisper.
         #[cfg(windows)]
+        let asked = Instant::now();
+        #[cfg(windows)]
         let gpu = (device != Device::Cpu)
-            .then(|| probe(&exe, cancelled))
+            .then(|| {
+                let known = *GPU.lock().unwrap_or_else(|e| e.into_inner());
+                known.or_else(|| {
+                    // Only a found card is remembered: a cancelled or failed question proves nothing.
+                    let found = probe(&exe, cancelled);
+                    *GPU.lock().unwrap_or_else(|e| e.into_inner()) = found;
+                    found
+                })
+            })
             .flatten();
+        #[cfg(windows)]
+        let stopgap = device != Device::Cpu && gpu.is_none() && asked.elapsed() > PROBE_LIMIT;
         active(cancelled)?;
         // Room for the longest text action (5,000 characters), its examples and the answer.
         let context = if general(id) { "8192" } else { "4096" };
@@ -293,7 +335,7 @@ impl Server {
             child,
             #[cfg(windows)]
             _job: job,
-            _files: files,
+            files: None,
             id: id.to_owned(),
             device,
             port,
@@ -301,6 +343,10 @@ impl Server {
             token,
             client,
             used: Instant::now(),
+            #[cfg(windows)]
+            stopgap,
+            #[cfg(not(windows))]
+            stopgap: false,
         };
         while server.used.elapsed() < Duration::from_secs(60) {
             active(cancelled)?;
@@ -431,13 +477,21 @@ fn chunks(mut text: &str) -> Vec<&str> {
 }
 
 #[derive(Default)]
-pub(super) struct Editor(Option<Server>, Option<&'static str>);
+pub(super) struct Editor(Option<Server>, Option<&'static str>, Option<Duration>);
 
 impl Editor {
     pub fn loaded(&self, id: &str, device: Device) -> bool {
         self.0.as_ref().is_some_and(|s| {
-            s.id == id && s.device == device && s.used.elapsed() < Duration::from_secs(120)
+            // A stopgap leaves early, so the next start can find the card.
+            let idle = self.2.unwrap_or(IDLE);
+            let idle = if s.stopgap { idle.min(IDLE) } else { idle };
+            s.id == id && s.device == device && s.used.elapsed() < idle
         })
+    }
+
+    /// How long the model may wait unused from now on.
+    pub fn keep_for(&mut self, idle: Duration) {
+        self.2 = Some(idle);
     }
 
     pub fn edit(
@@ -485,6 +539,7 @@ impl Editor {
         c: &AtomicBool,
         loading: impl FnMut(bool),
     ) -> Result<()> {
+        self.keep_for(s.model_idle_timeout());
         self.prepare_device(store, id, s.editor_device, c, loading)
     }
 
@@ -547,6 +602,37 @@ impl Editor {
             self.0 = None;
         }
     }
+}
+
+/// A stand-in for a loaded model: a child process that only waits.
+#[cfg(all(test, windows))]
+fn waiting(id: &str, idle: Duration) -> Server {
+    let child = Command::new("cmd").args(["/c", "pause"]).stdin(Stdio::piped()).stdout(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW).spawn().unwrap();
+    let job = job_for(&child).unwrap();
+    Server { child, _job: job, files: None, id: id.into(), device: Device::Auto, url: String::new(), port: 0,
+        token: String::new(), client: reqwest::Client::new(), used: Instant::now().checked_sub(idle).unwrap(), stopgap: false }
+}
+
+#[cfg(windows)]
+#[test]
+fn the_cleanup_model_waits_as_long_as_the_setting_says() {
+    let minutes = |m: u64| Duration::from_secs(m * 60);
+    let mut editor = Editor(Some(waiting("edit-ow-2", minutes(4))), None, None);
+    assert!(!editor.loaded("edit-ow-2", Device::Auto), "without a setting: two minutes");
+    editor.keep_for(minutes(5));
+    editor.reap(Some("edit-ow-2"), Device::Auto);
+    assert!(editor.loaded("edit-ow-2", Device::Auto));
+    editor.keep_for(Duration::MAX);
+    assert!(editor.loaded("edit-ow-2", Device::Auto));
+    // Another model or cleanup switched off never waits.
+    assert!(!editor.loaded("edit-ow-4", Device::Auto));
+    editor.0.as_mut().unwrap().stopgap = true;
+    assert!(!editor.loaded("edit-ow-2", Device::Auto), "on the processor by accident: two minutes");
+    editor.0.as_mut().unwrap().stopgap = false;
+    editor.keep_for(IDLE);
+    editor.reap(Some("edit-ow-2"), Device::Auto);
+    assert!(editor.0.is_none(), "low memory: back to two minutes");
 }
 
 #[test]
@@ -780,7 +866,7 @@ fn local_editor_cold_warm_and_reset() {
         assert!(text.to_lowercase().contains("friday"));
         assert_eq!(events, if cold { vec![true, false] } else { vec![] });
         if !cold {
-            editor.0.as_mut().unwrap().used = Instant::now() - Duration::from_secs(121);
+            editor.0.as_mut().unwrap().used = Instant::now() - s.model_idle_timeout();
             s.ai_cleanup.prompt = None;
         } else {
             s.ai_cleanup.prompt =
@@ -1004,7 +1090,7 @@ fn cleanup_keeps_meaning() {
     if var("AERRA_TEST_EDITOR_CPU").is_some() { s.editor_device = Device::Cpu; }
     let cancelled = AtomicBool::new(false);
     let started = Instant::now();
-    drop(store.lock_verified_files(&id, || Ok(())).unwrap());
+    store.lock_files(&id).unwrap().verify(|| Ok(())).unwrap();
     println!("{id} checksum alone: {} ms", started.elapsed().as_millis());
     let started = Instant::now();
     editor.prepare(&store, &id, &s, &cancelled, |_| {}).unwrap();
